@@ -29,6 +29,17 @@ class AccountPayment(models.Model):
         copy=False,
         help='Technical field recording when payment state changed to in_process/paid.',
     )
+    ks_memo_updated = fields.Boolean(
+        string='Memo Updated',
+        default=False,
+        copy=False,
+        help='Technical field indicating memo has been updated.',
+    )
+    ks_memo_updated_datetime = fields.Datetime(
+        string='Memo Updated Datetime',
+        copy=False,
+        help='Technical field recording when memo was updated while state is in_process.',
+    )
 
     def action_view_payment_approval_request(self):
         """Open the linked payment approval request."""
@@ -140,8 +151,18 @@ class AccountPayment(models.Model):
         return super().create(vals_list)
 
     def write(self, vals):
-        if vals.get('state') in ('in_process', 'paid') and not vals.get('ks_in_process_datetime'):
-            vals['ks_in_process_datetime'] = fields.Datetime.now()
+        if 'memo' in vals:
+            for payment in self:
+                target_state = vals.get('state', payment.state)
+                if target_state in ('in_process', 'paid') and not payment.ks_payment_done_notified:
+                    vals['ks_memo_updated'] = True
+                    vals['ks_memo_updated_datetime'] = fields.Datetime.now()
+        if vals.get('state') in ('in_process', 'paid'):
+            for payment in self:
+                if not payment.ks_in_process_datetime:
+                    vals['ks_in_process_datetime'] = fields.Datetime.now()
+                if (payment.ks_memo_updated or 'memo' in vals) and not payment.ks_payment_done_notified:
+                    vals['ks_memo_updated_datetime'] = fields.Datetime.now()
         res = super().write(vals)
         return res
 
@@ -163,6 +184,8 @@ class AccountPayment(models.Model):
         self.write({
             'ks_payment_done_notified': False,
             'ks_in_process_datetime': False,
+            'ks_memo_updated': False,
+            'ks_memo_updated_datetime': False,
         })
         return res
 
@@ -649,23 +672,35 @@ class AccountPayment(models.Model):
 
     @api.model
     def _cron_send_delayed_payment_done_activities(self):
-        """Send payment done activities and chatter notifications 20 minutes after state transitioned to in_process."""
+        """Send payment done activities and chatter notifications 1 minute after memo is updated in in_process state."""
         from datetime import timedelta
-        cutoff = fields.Datetime.now() - timedelta(minutes=20)
-        # Backfill any existing in_process/paid payment without a timestamp
-        missing_ts = self.search([
+        cutoff = fields.Datetime.now() - timedelta(minutes=1)
+
+        # 1. Backfill any existing in_process/paid payment where memo was already updated
+        unmarked = self.search([
             ('state', 'in', ('in_process', 'paid')),
             ('ks_payment_done_notified', '=', False),
-            ('ks_in_process_datetime', '=', False),
+            ('ks_memo_updated_datetime', '=', False),
+            ('memo', '!=', False),
         ])
-        for p in missing_ts:
-            p.ks_in_process_datetime = p.write_date or fields.Datetime.now()
+        for p in unmarked:
+            default_memo = ''
+            po = p.ks_purchase_order_id or (p.payment_approval_request_id and p.payment_approval_request_id.purchase_order_id)
+            if po:
+                default_memo = (_('Payment for purchase order %s') % (po.name or '')).strip()
+            current_memo = (p.memo or '').strip()
+            if current_memo and current_memo != default_memo:
+                p.write({
+                    'ks_memo_updated': True,
+                    'ks_memo_updated_datetime': p.write_date or fields.Datetime.now(),
+                })
 
+        # 2. Find payments in in_process/paid where memo was updated >= 1 minute ago
         payments = self.search([
             ('state', 'in', ('in_process', 'paid')),
             ('ks_payment_done_notified', '=', False),
-            ('ks_in_process_datetime', '!=', False),
-            ('ks_in_process_datetime', '<=', cutoff),
+            ('ks_memo_updated_datetime', '!=', False),
+            ('ks_memo_updated_datetime', '<=', cutoff),
         ])
         for payment in payments:
             try:
