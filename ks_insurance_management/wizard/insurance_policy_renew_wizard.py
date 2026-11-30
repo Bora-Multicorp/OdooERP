@@ -77,7 +77,10 @@ class InsurancePolicyRenewWizard(models.TransientModel):
                 res['policy_id'] = policy.id
                 res['renewal_premium'] = policy.premium
                 res['new_sum_insured'] = policy.initial_sum_insured
-                start_date = (policy.expiry_date + timedelta(days=1)) if policy.expiry_date else fields.Date.today()
+                if policy.state == 'active' and policy.expiry_date and policy.expiry_date >= fields.Date.today():
+                    start_date = policy.expiry_date + timedelta(days=1)
+                else:
+                    start_date = fields.Date.today()
                 res['new_start_date'] = start_date
                 res['new_expiry_date'] = False
                 journal = self.env['account.journal'].search([
@@ -105,12 +108,16 @@ class InsurancePolicyRenewWizard(models.TransientModel):
                 "Please update the policy number for the pending renewal first before creating a new renewal."
             ))
 
+        # Record prior state when renewal initiated
+        prior_state = 'expired' if (policy.state == 'expired' or (policy.expiry_date and policy.expiry_date < fields.Date.today())) else 'active'
+
         # 1. Create Renewal History record with expired/previous policy details
         history = self.env['insurance.policy.renewal.history'].create({
             'policy_id': policy.id,
             'expired_policy_number': policy.policy_number,
             'start_date': policy.start_date,
             'end_date': policy.expiry_date,
+            'prior_state': prior_state,
             'policy_type': policy.policy_type,
             'insurance_type_id': policy.insurance_type_id.id,
             'description': policy.insurance_type_id.name,
