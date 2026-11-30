@@ -42,7 +42,7 @@
                   class="btn-primary"
                   invisible="not show_update_policy_number_and_date"/>
           <button name="action_renew_policy" string="Renew Policy" type="object"
-                  class="btn-success" invisible="state != 'expired'"/>
+                  class="btn-success" invisible="state not in ('active', 'expired')"/>
           <field name="state" widget="statusbar" statusbar_visible="draft,active,expired,under_renewal"
                  readonly="False"/>
         </header>
@@ -477,6 +477,7 @@
           <group>
             <group string="Expired Policy Details">
               <field name="expired_policy_number" readonly="1"/>
+              <field name="prior_state" readonly="1"/>
               <field name="start_date" readonly="1"/>
               <field name="end_date" readonly="1"/>
               <field name="description" readonly="1"/>
