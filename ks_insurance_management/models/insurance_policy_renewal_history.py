@@ -36,6 +36,10 @@ class InsurancePolicyRenewalHistory(models.Model):
         string='Expired Policy End Date',
         help='End date of the expired policy period.',
     )
+    prior_state = fields.Selection([
+        ('active', 'Active'),
+        ('expired', 'Expired'),
+    ], string='Prior State', help='State of the policy when renewal was initiated.')
     policy_type = fields.Selection([
         ('individual', 'Individual'),
         ('floater', 'Floater'),

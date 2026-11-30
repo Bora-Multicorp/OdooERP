@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+from datetime import timedelta
 from odoo import fields, models, _
 from odoo.exceptions import UserError
 
@@ -49,9 +50,7 @@ class InsuranceUpdatePolicyNumberWizard(models.TransientModel):
         if hist and new_no == self.old_policy_number:
             raise UserError(_("The new policy number must be different from the expired policy number."))
 
-        if hist and hist.new_start_date and self.new_expiry_date <= hist.new_start_date:
-            raise UserError(_("New Expiry Date must be after New Start Date (%s).") % hist.new_start_date)
-        elif not hist and policy.start_date and self.new_expiry_date <= policy.start_date:
+        if not hist and policy.start_date and self.new_expiry_date <= policy.start_date:
             raise UserError(_("Expiry Date must be after Start Date (%s).") % policy.start_date)
 
         # Check uniqueness constraint across other policies
@@ -67,13 +66,35 @@ class InsuranceUpdatePolicyNumberWizard(models.TransientModel):
 
         if hist:
             # Renewal flow
+            # Determine if policy was active or expired when renewal was initiated
+            is_prior_expired = (hist.prior_state == 'expired') if hist.prior_state else (
+                bool(hist.end_date and hist.end_date < (hist.create_date.date() if hist.create_date else fields.Date.today()))
+            )
+
+            if is_prior_expired:
+                # If policy is expired: set insurance.policy.start_date as that of payment date (account.payment.date)
+                pay = hist.payment_id or policy.payment_ids.filtered(lambda p: p.is_renewal and p.state in ('in_process', 'posted', 'paid'))[:1]
+                if not pay:
+                    pay = policy.payment_ids.filtered(lambda p: not p.is_topup and p.state in ('in_process', 'posted', 'paid'))[:1]
+                start_date_val = (pay.date if pay and pay.date else False) or hist.new_start_date or fields.Date.today()
+            else:
+                # If policy is active: start date would be last expiry date + 1 day
+                if hist.end_date:
+                    start_date_val = hist.end_date + timedelta(days=1)
+                elif hist.new_start_date:
+                    start_date_val = hist.new_start_date
+                else:
+                    start_date_val = fields.Date.today()
+
+            if self.new_expiry_date <= start_date_val:
+                raise UserError(_("New Expiry Date must be after Start Date (%s).") % start_date_val)
+
             update_vals = {
                 'policy_number': new_no,
+                'start_date': start_date_val,
                 'expiry_date': self.new_expiry_date,
                 'state': 'active',
             }
-            if hist.new_start_date:
-                update_vals['start_date'] = hist.new_start_date
             if hist.new_sum_insured:
                 update_vals['initial_sum_insured'] = hist.new_sum_insured
             if hist.renewal_premium:
@@ -84,14 +105,16 @@ class InsuranceUpdatePolicyNumberWizard(models.TransientModel):
             hist.write({
                 'is_policy_number_updated': True,
                 'new_policy_number': new_no,
+                'new_start_date': start_date_val,
                 'new_end_date': self.new_expiry_date,
             })
 
             policy.message_post(
                 body=_(
-                    "<b>Policy Renewed:</b> Fresh policy number <b>%s</b> has been assigned. "
-                    "New Expiry Date: <b>%s</b>. Expired policy number <b>%s</b> preserved in Renewal History."
-                ) % (new_no, self.new_expiry_date, self.old_policy_number),
+                    "<b>Policy Renewed:</b> Fresh policy number <b>%s</b> has been assigned.<br/>"
+                    "• Start Date: <b>%s</b> | Expiry Date: <b>%s</b><br/>"
+                    "Expired policy number <b>%s</b> preserved in Renewal History."
+                ) % (new_no, start_date_val, self.new_expiry_date, self.old_policy_number),
                 subtype_xmlid='mail.mt_note',
             )
         else:
