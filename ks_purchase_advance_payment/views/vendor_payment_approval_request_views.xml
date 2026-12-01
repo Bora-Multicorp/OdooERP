@@ -79,8 +79,113 @@
                             </field>
                         </page>
                         <page string="Documents" name="documents">
-                            <field name="document_ids" nolabel="1" readonly="state not in ('draft', 'rejected')">
-                                <list editable="bottom">
+                            <div class="container-fluid px-0">
+                                <div class="row fw-bold border-bottom pb-2 mb-3 text-uppercase small text-muted">
+                                    <div class="col-md-3">Document Type</div>
+                                    <div class="col-md-4">Document Number</div>
+                                    <div class="col-md-5">Attachment</div>
+                                </div>
+
+                                <!-- Vendor Bill -->
+                                <div class="row align-items-start border-bottom pb-3 mb-3">
+                                    <div class="col-md-3 d-flex align-items-center gap-2 pt-1">
+                                        <field name="doc_vendor_bill"
+                                               readonly="state not in ('draft', 'rejected')"
+                                               required="approval_type in ('regular', 'with_bill') or not doc_other"/>
+                                        <label for="doc_vendor_bill" string="Vendor Bill" class="fw-semibold mb-0"/>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <field name="doc_vendor_bill_number"
+                                               class="w-100"
+                                               placeholder="Enter Vendor Bill Number..."
+                                               readonly="state not in ('draft', 'rejected')"
+                                               invisible="not doc_vendor_bill and approval_type not in ('regular', 'with_bill')"
+                                               required="doc_vendor_bill or approval_type in ('regular', 'with_bill')"/>
+                                    </div>
+                                    <div class="col-md-5">
+                                        <field name="doc_vendor_bill_attachment_ids"
+                                               widget="many2many_attachment_preview"
+                                               readonly="state not in ('draft', 'rejected')"
+                                               invisible="not doc_vendor_bill and approval_type not in ('regular', 'with_bill')"
+                                               required="doc_vendor_bill or approval_type in ('regular', 'with_bill')"/>
+                                    </div>
+                                </div>
+
+                                <!-- E-Way Bill -->
+                                <div class="row align-items-start border-bottom pb-3 mb-3">
+                                    <div class="col-md-3 d-flex align-items-center gap-2 pt-1">
+                                        <field name="doc_eway_bill"
+                                               readonly="state not in ('draft', 'rejected')"/>
+                                        <label for="doc_eway_bill" string="E-Way Bill" class="fw-semibold mb-0"/>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <field name="doc_eway_bill_number"
+                                               class="w-100"
+                                               placeholder="Enter E-Way Bill Number..."
+                                               readonly="state not in ('draft', 'rejected')"
+                                               invisible="not doc_eway_bill"
+                                               required="doc_eway_bill"/>
+                                    </div>
+                                    <div class="col-md-5">
+                                        <field name="doc_eway_bill_attachment_ids"
+                                               widget="many2many_attachment_preview"
+                                               readonly="state not in ('draft', 'rejected')"
+                                               invisible="not doc_eway_bill"
+                                               required="doc_eway_bill"/>
+                                    </div>
+                                </div>
+
+                                <!-- IMEI Sheet -->
+                                <div class="row align-items-start border-bottom pb-3 mb-3">
+                                    <div class="col-md-3 d-flex align-items-center gap-2 pt-1">
+                                        <field name="doc_imei_sheet"
+                                               readonly="state not in ('draft', 'rejected')"/>
+                                        <label for="doc_imei_sheet" string="IMEI Sheet" class="fw-semibold mb-0"/>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <field name="doc_imei_sheet_number"
+                                               class="w-100"
+                                               placeholder="Enter IMEI Sheet Number..."
+                                               readonly="state not in ('draft', 'rejected')"
+                                               invisible="not doc_imei_sheet"
+                                               required="doc_imei_sheet"/>
+                                    </div>
+                                    <div class="col-md-5">
+                                        <field name="doc_imei_sheet_attachment_ids"
+                                               widget="many2many_attachment_preview"
+                                               readonly="state not in ('draft', 'rejected')"
+                                               invisible="not doc_imei_sheet"
+                                               required="doc_imei_sheet"/>
+                                    </div>
+                                </div>
+
+                                <!-- Other -->
+                                <div class="row align-items-start pb-2">
+                                    <div class="col-md-3 d-flex align-items-center gap-2 pt-1">
+                                        <field name="doc_other"
+                                               readonly="state not in ('draft', 'rejected')"
+                                               required="approval_type in ('advance', 'without_bill', 'part_payment') and not doc_vendor_bill"/>
+                                        <label for="doc_other" string="Other" class="fw-semibold mb-0"/>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <field name="doc_other_number"
+                                               class="w-100"
+                                               placeholder="Enter Document Number..."
+                                               readonly="state not in ('draft', 'rejected')"
+                                               invisible="not doc_other"
+                                               required="doc_other"/>
+                                    </div>
+                                    <div class="col-md-5">
+                                        <field name="doc_other_attachment_ids"
+                                               widget="many2many_attachment_preview"
+                                               readonly="state not in ('draft', 'rejected')"
+                                               invisible="not doc_other"
+                                               required="doc_other"/>
+                                    </div>
+                                </div>
+                            </div>
+                            <field name="document_ids" nolabel="1" readonly="1" invisible="not document_ids" class="mt-3">
+                                <list>
                                     <field name="document_type" string="Document Type"/>
                                     <field name="document_number" string="Document Number"/>
                                     <field name="document_attachment" string="Attachment" widget="binary" filename="document_filename"/>
