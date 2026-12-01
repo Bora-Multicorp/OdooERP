@@ -128,6 +128,81 @@ class VendorPaymentApprovalRequest(models.Model):
         string='Documents',
         copy=False,
     )
+    doc_vendor_bill = fields.Boolean(
+        string='Vendor Bill',
+        default=True,
+        copy=False,
+    )
+    doc_vendor_bill_number = fields.Char(
+        string='Vendor Bill Document Number',
+        copy=False,
+    )
+    doc_vendor_bill_attachment_ids = fields.Many2many(
+        'ir.attachment',
+        'vendor_payment_approval_vendor_bill_att_rel',
+        'request_id',
+        'attachment_id',
+        string='Vendor Bill',
+        copy=False,
+    )
+    doc_eway_bill = fields.Boolean(
+        string='E-Way Bill',
+        default=False,
+        copy=False,
+    )
+    doc_eway_bill_number = fields.Char(
+        string='E-Way Bill Document Number',
+        copy=False,
+    )
+    doc_eway_bill_attachment_ids = fields.Many2many(
+        'ir.attachment',
+        'vendor_payment_approval_eway_bill_att_rel',
+        'request_id',
+        'attachment_id',
+        string='E-Way Bill',
+        copy=False,
+    )
+    doc_imei_sheet = fields.Boolean(
+        string='IMEI Sheet',
+        default=False,
+        copy=False,
+    )
+    doc_imei_sheet_number = fields.Char(
+        string='IMEI Sheet Document Number',
+        copy=False,
+    )
+    doc_imei_sheet_attachment_ids = fields.Many2many(
+        'ir.attachment',
+        'vendor_payment_approval_imei_sheet_att_rel',
+        'request_id',
+        'attachment_id',
+        string='IMEI Sheet',
+        copy=False,
+    )
+    doc_other = fields.Boolean(
+        string='Other',
+        default=False,
+        copy=False,
+    )
+    doc_other_number = fields.Char(
+        string='Other Document Number',
+        copy=False,
+    )
+    doc_other_attachment_ids = fields.Many2many(
+        'ir.attachment',
+        'vendor_payment_approval_other_att_rel',
+        'request_id',
+        'attachment_id',
+        string='Other',
+        copy=False,
+    )
+
+    _DOC_CATEGORIES = (
+        ('doc_vendor_bill', 'doc_vendor_bill_number', 'doc_vendor_bill_attachment_ids', 'Vendor Bill'),
+        ('doc_eway_bill', 'doc_eway_bill_number', 'doc_eway_bill_attachment_ids', 'E-Way Bill'),
+        ('doc_imei_sheet', 'doc_imei_sheet_number', 'doc_imei_sheet_attachment_ids', 'IMEI Sheet'),
+        ('doc_other', 'doc_other_number', 'doc_other_attachment_ids', 'Other'),
+    )
 
     @api.depends('request_user_id')
     @api.depends_context('uid')
@@ -169,6 +244,27 @@ class VendorPaymentApprovalRequest(models.Model):
             net_payable = getattr(po, 'amount_net_payable', None)
             self.amount_for_approval = net_payable if net_payable is not None else po.amount_total
 
+    @api.onchange('approval_type')
+    def _onchange_approval_type_documents(self):
+        if self.approval_type in ('regular', 'with_bill'):
+            self.doc_vendor_bill = True
+
+    def _rebind_attachments(self):
+        """Ensure uploaded document attachments are linked to this approval request."""
+        attachment_fields = tuple(att_f for _chk_f, _num_f, att_f, _label in self._DOC_CATEGORIES)
+        for rec in self:
+            attachments = self.env['ir.attachment']
+            for field_name in attachment_fields:
+                attachments |= rec[field_name]
+            to_update = attachments.filtered(
+                lambda a: a.res_model != self._name or a.res_id != rec.id
+            )
+            if to_update:
+                to_update.sudo().write({
+                    'res_model': self._name,
+                    'res_id': rec.id,
+                })
+
     @api.model_create_multi
     def create(self, vals_list):
         """Set approval_type and amount_for_approval from PO when not provided."""
@@ -183,8 +279,15 @@ class VendorPaymentApprovalRequest(models.Model):
                         net_payable = getattr(po, 'amount_net_payable', None)
                         vals['amount_for_approval'] = net_payable if net_payable is not None else po.amount_total
         requests = super().create(vals_list)
+        requests._rebind_attachments()
         requests._create_payment_tracker_records()
         return requests
+
+    def write(self, vals):
+        res = super().write(vals)
+        if any(att_f in vals for _chk_f, _num_f, att_f, _label in self._DOC_CATEGORIES):
+            self._rebind_attachments()
+        return res
 
     @api.constrains('approval_type', 'remark')
     def _check_remark_for_part_payment(self):
@@ -192,41 +295,81 @@ class VendorPaymentApprovalRequest(models.Model):
             if rec.approval_type == 'part_payment' and is_html_empty(rec.remark):
                 raise ValidationError(_('Remark is required when Approval Type is Part Payment.'))
 
+    def _has_any_new_document_data(self):
+        self.ensure_one()
+        return any(
+            (getattr(self, num_f) or '').strip() or bool(getattr(self, att_f))
+            for _chk_f, num_f, att_f, _label in self._DOC_CATEGORIES
+        )
+
     def _validate_required_documents(self):
         """Validate required supporting documents according to approval_type:
-        - Regular: 'Vendor Invoice' document required.
-        - Advance: 'Vendor Invoice' or 'Other' document required.
-        - Part Payment: 'Vendor Invoice' or 'Other' document required.
+        - Regular: 'Vendor Bill' (checkbox, document number, attachment) required.
+        - Advance: 'Vendor Bill' or 'Other' (checkbox, document number, attachment) required.
+        - Part Payment: 'Vendor Bill' or 'Other' (checkbox, document number, attachment) required.
+        Any checked category must also have a Document Number and at least one Attachment.
         """
         for rec in self:
-            attached_types = {
-                d.document_type
-                for d in rec.document_ids
-                if d.document_attachment and d.document_type
-            }
-            if rec.approval_type in ('regular', 'with_bill'):
-                if 'vendor_invoice' not in attached_types:
+            req_label = rec.display_name or rec.purchase_order_id.name or _('this request')
+
+            # Preserve compatibility for existing in-flight records using legacy document_ids
+            if rec.state != 'draft' and rec.document_ids and not rec._has_any_new_document_data():
+                attached_types = {
+                    d.document_type
+                    for d in rec.document_ids
+                    if d.document_attachment and d.document_type
+                }
+                if rec.approval_type in ('regular', 'with_bill') and 'vendor_invoice' in attached_types:
+                    continue
+                if rec.approval_type in ('advance', 'without_bill', 'part_payment') and attached_types.intersection({'vendor_invoice', 'other'}):
+                    continue
+
+            for chk_f, num_f, att_f, label in self._DOC_CATEGORIES:
+                is_checked = bool(getattr(rec, chk_f))
+                has_number = bool((getattr(rec, num_f) or '').strip())
+                has_att = bool(getattr(rec, att_f))
+
+                if is_checked and (not has_number or not has_att):
+                    missing = []
+                    if not has_number:
+                        missing.append(_('Document Number'))
+                    if not has_att:
+                        missing.append(_('Attachment'))
                     raise ValidationError(
                         _("Supporting document validation failed for %s:\n"
-                          "A 'Vendor Invoice' document with attachment is required for Regular approval.")
-                        % (rec.display_name or rec.purchase_order_id.name or _('this request'))
+                          "%s is required when '%s' is checked.")
+                        % (req_label, _(' and ').join(missing), label)
                     )
-            elif rec.approval_type in ('advance', 'without_bill'):
-                if not attached_types.intersection({'vendor_invoice', 'other'}):
+                if not is_checked and (has_number or has_att):
                     raise ValidationError(
                         _("Supporting document validation failed for %s:\n"
-                          "A 'Vendor Invoice' or 'Other' document with attachment is required for Advance approval.")
-                        % (rec.display_name or rec.purchase_order_id.name or _('this request'))
-                    )
-            elif rec.approval_type == 'part_payment':
-                if not attached_types.intersection({'vendor_invoice', 'other'}):
-                    raise ValidationError(
-                        _("Supporting document validation failed for %s:\n"
-                          "A 'Vendor Invoice' or 'Other' document with attachment is required for Part Payment approval.")
-                        % (rec.display_name or rec.purchase_order_id.name or _('this request'))
+                          "Please check the '%s' checkbox for the provided document details.")
+                        % (req_label, label)
                     )
 
-    @api.constrains('state', 'approval_type', 'document_ids')
+            if rec.approval_type in ('regular', 'with_bill'):
+                if not rec.doc_vendor_bill:
+                    raise ValidationError(
+                        _("Supporting document validation failed for %s:\n"
+                          "'Vendor Bill' checkbox, Document Number, and Attachment are required for Regular approval.")
+                        % req_label
+                    )
+            elif rec.approval_type in ('advance', 'without_bill', 'part_payment'):
+                approval_label = _('Advance') if rec.approval_type in ('advance', 'without_bill') else _('Part Payment')
+                if not (rec.doc_vendor_bill or rec.doc_other):
+                    raise ValidationError(
+                        _("Supporting document validation failed for %s:\n"
+                          "'Vendor Bill' or 'Other' checkbox, Document Number, and Attachment are required for %s approval.")
+                        % (req_label, approval_label)
+                    )
+
+    @api.constrains(
+        'state', 'approval_type', 'document_ids',
+        'doc_vendor_bill', 'doc_vendor_bill_number', 'doc_vendor_bill_attachment_ids',
+        'doc_eway_bill', 'doc_eway_bill_number', 'doc_eway_bill_attachment_ids',
+        'doc_imei_sheet', 'doc_imei_sheet_number', 'doc_imei_sheet_attachment_ids',
+        'doc_other', 'doc_other_number', 'doc_other_attachment_ids',
+    )
     def _check_required_documents_constraint(self):
         for rec in self:
             if rec.state in ('pending_approval', 'approved'):
