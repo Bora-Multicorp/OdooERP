@@ -282,6 +282,12 @@ class InsurancePolicy(models.Model):
         help='Visible when payment is approved/paid, is_paid=True, state=Active, and expiry_date is null. '
              'Hides permanently once policy number and expiry date are updated.',
     )
+    show_renew_policy = fields.Boolean(
+        string='Show Renew Policy',
+        compute='_compute_show_renew_policy',
+        help='Visible when no renewal is in progress and the policy is Expired, '
+             'or Active with expiry_date within 30 days from today.',
+    )
     is_policy_number_editable = fields.Boolean(
         string='Is Policy Number Editable',
         compute='_compute_is_policy_number_editable',
@@ -944,6 +950,19 @@ class InsurancePolicy(models.Model):
                 and not rec.topup_flag
             )
 
+    @api.depends('state', 'expiry_date', 'has_pending_renewal')
+    def _compute_show_renew_policy(self):
+        for rec in self:
+            if rec.has_pending_renewal or rec.state not in ('active', 'expired'):
+                rec.show_renew_policy = False
+            elif rec.state == 'expired':
+                rec.show_renew_policy = True
+            else:
+                today = fields.Date.context_today(rec)
+                rec.show_renew_policy = bool(
+                    rec.expiry_date and (rec.expiry_date - today).days <= 30
+                )
+
     def action_open_update_policy_and_date_wizard(self):
         """Open popup to enter policy number and expiry date."""
         self.ensure_one()
@@ -1195,6 +1214,16 @@ class InsurancePolicy(models.Model):
                 _("A renewal is already in progress for this policy. "
                   "Please update the policy number for the pending renewal first before creating a new renewal.")
             )
+        if not self.show_renew_policy:
+            if self.state == 'active' and not self.expiry_date:
+                raise UserError(_("Cannot renew an active policy without an Expiry Date."))
+            if self.state == 'active' and self.expiry_date:
+                days_left = (self.expiry_date - fields.Date.context_today(self)).days
+                raise UserError(_(
+                    "Renewal can only be initiated within 30 days of expiry. "
+                    "This policy still has %s day(s) remaining until %s."
+                ) % (days_left, self.expiry_date))
+            raise UserError(_("Only Expired policies or Active policies expiring within 30 days can be renewed."))
         return {
             'type': 'ir.actions.act_window',
             'name': 'Renew Policy',
