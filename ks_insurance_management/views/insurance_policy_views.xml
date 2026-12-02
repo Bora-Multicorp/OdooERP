@@ -41,8 +41,9 @@
                   type="object"
                   class="btn-primary"
                   invisible="not show_update_policy_number_and_date"/>
+          <field name="show_renew_policy" invisible="1"/>
           <button name="action_renew_policy" string="Renew Policy" type="object"
-                  class="btn-success" invisible="state not in ('active', 'expired')"/>
+                  class="btn-success" invisible="not show_renew_policy"/>
           <field name="state" widget="statusbar" statusbar_visible="draft,active,expired,under_renewal"
                  readonly="False"/>
         </header>
