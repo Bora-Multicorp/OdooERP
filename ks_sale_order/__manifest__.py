@@ -47,6 +47,7 @@ Configuration:
         'views/sale_order_views.xml',
         'views/tax_fields_readonly_views.xml',
         'views/product_pricelist_item_views.xml',
+        'wizard/sale_order_charge_wizard_views.xml',
     ],
     'installable': True,
     'application': False,

@@ -1,3 +1,4 @@
 id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_res_company_ks_sale_order,res.company.ks_sale_order,base.model_res_company,base.group_user,1,0,0,0
+access_ks_sale_order_charge_wizard,ks.sale.order.charge.wizard,model_ks_sale_order_charge_wizard,base.group_user,1,1,1,1
 
