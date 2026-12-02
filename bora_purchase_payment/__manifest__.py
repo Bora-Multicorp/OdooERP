@@ -19,6 +19,7 @@
         'views/account_payment_views.xml',
         'views/purchase_order_views.xml',
         'wizard/purchase_advance_payment_views.xml',
+        'wizard/banking_payment_approval_wizard_views.xml',
     ],
     'installable': True,
     'application': False,

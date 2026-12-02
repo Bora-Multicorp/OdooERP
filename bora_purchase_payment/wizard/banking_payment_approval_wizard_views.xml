@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_banking_payment_approval_wizard_form" model="ir.ui.view">
+        <field name="name">banking.payment.approval.wizard.form</field>
+        <field name="model">banking.payment.approval.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Banking Payment Approval Request">
+                <field name="payment_id" invisible="1"/>
+                <field name="request_type" invisible="1"/>
+                <field name="is_update_mode" invisible="1"/>
+                <field name="pm1_already_approved" invisible="1"/>
+                <field name="ks_approval_mode" invisible="1"/>
+                <field name="available_approver_1_ids" invisible="1"/>
+                <field name="available_approver_2_ids" invisible="1"/>
+                <field name="filtered_approver_1_ids" invisible="1"/>
+                <field name="filtered_approver_2_ids" invisible="1"/>
+
+                <field name="approval_info" widget="html" readonly="1" nolabel="1"/>
+
+                <group>
+                    <group string="Level 1 Approver">
+                        <field name="approver_1_selection"
+                               widget="radio"
+                               options="{'horizontal': true}"
+                               readonly="pm1_already_approved"/>
+                        <field name="approver_1_id"
+                               options="{'no_create': True}"
+                               invisible="approver_1_selection != 'specific'"
+                               required="approver_1_selection == 'specific'"
+                               readonly="pm1_already_approved"/>
+                        <field name="available_approver_1_ids"
+                               string="All Level 1 Approvers"
+                               widget="many2many_tags"
+                               readonly="1"
+                               invisible="approver_1_selection != 'all'"/>
+                    </group>
+
+                    <group string="Level 2 Approver"
+                           invisible="ks_approval_mode != 'two_way'">
+                        <field name="approver_2_selection"
+                               widget="radio"
+                               options="{'horizontal': true}"/>
+                        <field name="approver_2_id"
+                               options="{'no_create': True}"
+                               invisible="approver_2_selection != 'specific'"
+                               required="ks_approval_mode == 'two_way' and approver_2_selection == 'specific'"/>
+                        <field name="available_approver_2_ids"
+                               string="All Level 2 Approvers"
+                               widget="many2many_tags"
+                               readonly="1"
+                               invisible="approver_2_selection != 'all'"/>
+                    </group>
+                </group>
+
+                <group>
+                    <field name="reason"
+                           required="request_type in ('edit', 'cancel')"
+                           placeholder="Enter reason for this request..."/>
+                </group>
+
+                <footer>
+                    <button name="action_submit" string="Submit Request" type="object" class="btn-primary"/>
+                    <button string="Cancel" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+</odoo>
