@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_ks_sale_order_charge_wizard_form" model="ir.ui.view">
+        <field name="name">ks.sale.order.charge.wizard.form</field>
+        <field name="model">ks.sale.order.charge.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Add Charges">
+                <sheet>
+                    <field name="sale_order_id" invisible="1"/>
+                    <field name="company_id" invisible="1"/>
+                    <field name="charge_mode" invisible="1"/>
+
+                    <div class="d-flex align-items-center flex-nowrap gap-2" invisible="charge_mode != 'cash_handling'">
+                        <label for="cash_handling_charge_type"
+                               string="Cash handling charges"
+                               class="o_form_label text-nowrap me-1"
+                               style="white-space: nowrap;"/>
+                        <field name="cash_handling_charge_type"
+                               class="oe_inline"
+                               style="min-width: 140px;"
+                               placeholder="Select Type..."
+                               required="charge_mode == 'cash_handling'"/>
+                        <field name="cash_handling_charge_value"
+                               class="oe_inline"
+                               style="min-width: 90px;"
+                               placeholder="0.00"
+                               required="charge_mode == 'cash_handling' and cash_handling_charge_type"
+                               invisible="not cash_handling_charge_type"/>
+                        <field name="cash_handling_charge_currency_id"
+                               class="oe_inline"
+                               style="min-width: 90px;"
+                               options="{'no_create': True, 'no_open': True}"
+                               invisible="not cash_handling_charge_type or cash_handling_charge_type != 'fixed'"
+                               required="charge_mode == 'cash_handling' and cash_handling_charge_type == 'fixed'"/>
+                        <span class="o_form_label ms-1"
+                              invisible="not cash_handling_charge_type or cash_handling_charge_type != 'percentage'">%</span>
+                    </div>
+                    <div class="text-muted mt-2"
+                         invisible="charge_mode != 'cash_handling' or cash_handling_charge_type != 'percentage'">
+                        Enter a percentage value greater than 0 and up to 1 (e.g. 0.20%).
+                    </div>
+
+                    <div class="d-flex align-items-center flex-nowrap gap-2" invisible="charge_mode != 'transfer'">
+                        <label for="transfer_charge_amount"
+                               string="Transfer Charges Flat Amount"
+                               class="o_form_label text-nowrap me-1"
+                               style="white-space: nowrap;"/>
+                        <field name="transfer_charge_amount"
+                               class="oe_inline"
+                               style="min-width: 90px;"
+                               placeholder="0.00"
+                               required="charge_mode == 'transfer'"/>
+                        <field name="transfer_charge_currency_id"
+                               class="oe_inline"
+                               style="min-width: 90px;"
+                               options="{'no_create': True, 'no_open': True}"
+                               required="charge_mode == 'transfer'"/>
+                    </div>
+                </sheet>
+                <footer>
+                    <button name="action_confirm" string="OK" type="object" class="btn-primary" data-hotkey="q"/>
+                    <button string="Cancel" class="btn-secondary" special="cancel" data-hotkey="x"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+</odoo>
