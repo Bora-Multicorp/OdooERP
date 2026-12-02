@@ -175,3 +175,24 @@ class TestKsSaleOrderChargesWizard(TransactionCase):
         transfer_line = order.order_line.filtered(lambda l: l.is_transfer_charge)
         self.assertAlmostEqual(cash_line.price_unit, 7.5)
         self.assertAlmostEqual(transfer_line.price_unit, 200.0)
+
+    def test_06_non_admin_sales_user_wizard_access(self):
+        """Standard internal sales user can open and confirm the charge wizard without AccessError."""
+        sales_group = self.env.ref('sales_team.group_sale_salesman')
+        sales_user = self.env['res.users'].create({
+            'name': 'Sales Wizard User',
+            'login': 'sales_wizard_user',
+            'email': 'sales_wizard@test.com',
+            'company_id': self.company.id,
+            'company_ids': [(6, 0, [self.company.id])],
+            'groups_id': [(6, 0, [sales_group.id])],
+        })
+
+        order = self._create_sale_order().with_user(sales_user)
+        action = order.action_add_cash_handling_charge()
+        wiz = self.env['ks.sale.order.charge.wizard'].with_user(sales_user).with_context(**action['context']).create({})
+        wiz.cash_handling_charge_value = 0.40
+        wiz.action_confirm()
+
+        self.assertEqual(len(order.order_line.filtered(lambda l: l.is_cash_handling_charge)), 1)
+

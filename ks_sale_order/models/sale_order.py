@@ -111,7 +111,7 @@ class SaleOrder(models.Model):
                 create_vals['is_storable'] = False
             if hasattr(self.env['product.template'], 'tracking'):
                 create_vals['tracking'] = 'none'
-            product_template = self.env['product.template'].create(create_vals)
+            product_template = self.env['product.template'].sudo().create(create_vals)
         else:
             updates = {}
             if product_template.type != 'service':
@@ -132,7 +132,7 @@ class SaleOrder(models.Model):
         if not variant:
             variant = self.env['product.product'].search([('product_tmpl_id', '=', product_template.id)], limit=1)
         if not variant:
-            variant = self.env['product.product'].create({
+            variant = self.env['product.product'].sudo().create({
                 'product_tmpl_id': product_template.id,
                 'default_code': default_code,
             })
@@ -214,6 +214,55 @@ class SaleOrder(models.Model):
 
         return amount
 
+    def _ks_open_charge_wizard(self, charge_mode):
+        """Return act_window action to open the charge wizard for cash handling or transfer charges."""
+        self.ensure_one()
+        view = self.env.ref('ks_sale_order.view_ks_sale_order_charge_wizard_form', raise_if_not_found=False)
+        has_access = self.env['ir.model.access'].sudo().search_count([
+            ('model_id.model', '=', 'ks.sale.order.charge.wizard'),
+            ('perm_read', '=', True),
+            ('perm_create', '=', True),
+        ])
+        if not view or not has_access:
+            raise UserError(_(
+                "Please upgrade the 'KS Sale Order - Stock Validation' (ks_sale_order) module "
+                "in Apps (or restart with -u ks_sale_order) to initialize the charge wizard."
+            ))
+
+        company = self.company_id
+        context = {
+            'default_sale_order_id': self.id,
+            'default_charge_mode': charge_mode,
+        }
+        if charge_mode == 'cash_handling':
+            charge_type = company.ks_cash_handling_charge_type or 'percentage'
+            charge_value = company.ks_cash_handling_charge_value or company.ks_cash_handling_charge_pct or 0.0
+            charge_currency = company.ks_cash_handling_charge_currency_id or company.currency_id
+            context.update({
+                'default_cash_handling_charge_type': charge_type,
+                'default_cash_handling_charge_value': charge_value,
+                'default_cash_handling_charge_currency_id': charge_currency.id if charge_currency else False,
+            })
+            title = _('Add Cash Handling Charges')
+        else:
+            flat_amount = company.ks_transfer_charge_amount or 0.0
+            charge_currency = company.ks_transfer_charge_currency_id or company.currency_id
+            context.update({
+                'default_transfer_charge_amount': flat_amount,
+                'default_transfer_charge_currency_id': charge_currency.id if charge_currency else False,
+            })
+            title = _('Add Transfer Charges')
+
+        return {
+            'name': title,
+            'type': 'ir.actions.act_window',
+            'res_model': 'ks.sale.order.charge.wizard',
+            'view_mode': 'form',
+            'view_id': view.id,
+            'target': 'new',
+            'context': context,
+        }
+
     def action_add_cash_handling_charge(self):
         """Open wizard to configure and add Cash Handling Charge line to sale order."""
         self.ensure_one()
@@ -224,29 +273,7 @@ class SaleOrder(models.Model):
         if any(self._is_cash_handling_product(line.product_id) or line.is_cash_handling_charge for line in self.order_line):
             return
 
-        company = self.company_id
-        charge_type = company.ks_cash_handling_charge_type or 'percentage'
-        charge_value = company.ks_cash_handling_charge_value or company.ks_cash_handling_charge_pct or 0.0
-        charge_currency = company.ks_cash_handling_charge_currency_id or company.currency_id
-
-        view = self.env.ref('ks_sale_order.view_ks_sale_order_charge_wizard_form', raise_if_not_found=False)
-        action = {
-            'name': _('Add Cash Handling Charges'),
-            'type': 'ir.actions.act_window',
-            'res_model': 'ks.sale.order.charge.wizard',
-            'view_mode': 'form',
-            'target': 'new',
-            'context': {
-                'default_sale_order_id': self.id,
-                'default_charge_mode': 'cash_handling',
-                'default_cash_handling_charge_type': charge_type,
-                'default_cash_handling_charge_value': charge_value,
-                'default_cash_handling_charge_currency_id': charge_currency.id if charge_currency else False,
-            },
-        }
-        if view:
-            action['view_id'] = view.id
-        return action
+        return self._ks_open_charge_wizard('cash_handling')
 
     def _ks_add_cash_handling_charge_line(self, charge_type=None, charge_value=None, charge_currency=None):
         """Create Cash Handling Charge line on sale order using provided or company-default values."""
@@ -324,27 +351,7 @@ class SaleOrder(models.Model):
         if any(self._is_transfer_charge_product(line.product_id) or line.is_transfer_charge for line in self.order_line):
             return
 
-        company = self.company_id
-        flat_amount = company.ks_transfer_charge_amount or 0.0
-        charge_currency = company.ks_transfer_charge_currency_id or company.currency_id
-
-        view = self.env.ref('ks_sale_order.view_ks_sale_order_charge_wizard_form', raise_if_not_found=False)
-        action = {
-            'name': _('Add Transfer Charges'),
-            'type': 'ir.actions.act_window',
-            'res_model': 'ks.sale.order.charge.wizard',
-            'view_mode': 'form',
-            'target': 'new',
-            'context': {
-                'default_sale_order_id': self.id,
-                'default_charge_mode': 'transfer',
-                'default_transfer_charge_amount': flat_amount,
-                'default_transfer_charge_currency_id': charge_currency.id if charge_currency else False,
-            },
-        }
-        if view:
-            action['view_id'] = view.id
-        return action
+        return self._ks_open_charge_wizard('transfer')
 
     def _ks_add_transfer_charge_line(self, flat_amount=None, charge_currency=None):
         """Create Transfer Charge line on sale order using provided or company-default values."""
