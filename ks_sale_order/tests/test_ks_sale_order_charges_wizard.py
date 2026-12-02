@@ -179,18 +179,28 @@ class TestKsSaleOrderChargesWizard(TransactionCase):
     def test_06_non_admin_sales_user_wizard_access(self):
         """Standard internal sales user can open and confirm the charge wizard without AccessError."""
         sales_group = self.env.ref('sales_team.group_sale_salesman')
-        sales_user = self.env['res.users'].create({
-            'name': 'Sales Wizard User',
-            'login': 'sales_wizard_user',
-            'email': 'sales_wizard@test.com',
-            'company_id': self.company.id,
-            'company_ids': [(6, 0, [self.company.id])],
-            'groups_id': [(6, 0, [sales_group.id])],
+        internal_group = self.env.ref('base.group_user')
+        admin_group = self.env.ref('base.group_system')
+        sales_user = self.env['res.users'].search([
+            ('share', '=', False),
+            ('id', '!=', self.env.ref('base.user_root').id),
+            ('groups_id', 'in', internal_group.id),
+            ('groups_id', 'not in', admin_group.id),
+        ], limit=1)
+        self.assertTrue(sales_user, "Expected at least one non-admin internal user for access test")
+        sales_user.write({
+            'company_ids': [(4, self.company.id)],
+            'groups_id': [(4, sales_group.id)],
         })
 
-        order = self._create_sale_order().with_user(sales_user)
-        action = order.action_add_cash_handling_charge()
-        wiz = self.env['ks.sale.order.charge.wizard'].with_user(sales_user).with_context(**action['context']).create({})
+        order = self._create_sale_order()
+        order_as_user = order.with_user(sales_user).with_company(self.company)
+        action = order_as_user.action_add_cash_handling_charge()
+        wiz_model = self.env['ks.sale.order.charge.wizard'].with_user(sales_user).with_company(self.company)
+        wiz_model.check_access('read')
+        wiz_model.check_access('create')
+        wiz_model.check_access('write')
+        wiz = wiz_model.with_context(**action['context']).create({})
         wiz.cash_handling_charge_value = 0.40
         wiz.action_confirm()
 

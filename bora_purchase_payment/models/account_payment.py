@@ -3,13 +3,47 @@
 import logging
 
 from odoo import api, fields, models, _
-from odoo.exceptions import UserError
+from odoo.exceptions import UserError, ValidationError
 
 _logger = logging.getLogger(__name__)
+
+_PENDING_APPROVAL_STATES = ('pending_approval', 'edit_pending', 'cancel_pending')
+_PROTECTED_FINANCIAL_FIELDS = (
+    'amount',
+    'partner_id',
+    'date',
+    'journal_id',
+    'currency_id',
+    'payment_method_line_id',
+    'payment_type',
+    'partner_type',
+)
+
+
+class VendorPaymentApprovalLine(models.Model):
+    _inherit = 'vendor.payment.approval.line'
+
+    request_type = fields.Selection([
+        ('confirm', 'Confirmation'),
+        ('edit', 'Edit'),
+        ('cancel', 'Cancel'),
+    ], string='Request Type', default='confirm', required=True)
+    is_current = fields.Boolean(string='Current Request', default=True, index=True)
 
 
 class AccountPayment(models.Model):
     _inherit = 'account.payment'
+
+    state = fields.Selection(
+        selection_add=[
+            ('edit_pending', 'Edit Approval Pending'),
+            ('cancel_pending', 'Cancel Pending'),
+        ],
+        ondelete={
+            'edit_pending': 'set default',
+            'cancel_pending': 'set default',
+        },
+    )
 
     payment_approval_request_id = fields.Many2one(
         comodel_name='vendor.payment.approval.request',
@@ -40,6 +74,54 @@ class AccountPayment(models.Model):
         copy=False,
         help='Technical field recording when memo was updated while state is in_process.',
     )
+
+    # ── Banking Approval Lifecycle Fields (Confirm / Edit / Cancel) ───────────
+    ks_pre_approval_state = fields.Char(
+        string='Pre-Approval State',
+        copy=False,
+    )
+    ks_active_request_type = fields.Selection([
+        ('confirm', 'Confirmation'),
+        ('edit', 'Edit'),
+        ('cancel', 'Cancel'),
+    ], string='Active Approval Request Type', copy=False)
+
+    ks_edit_approved = fields.Boolean(
+        string='Edit Approved',
+        default=False,
+        copy=False,
+        tracking=True,
+    )
+    ks_edit_request_reason = fields.Text(string='Edit Request Reason', readonly=True, copy=False)
+    ks_edit_request_user_id = fields.Many2one('res.users', string='Edit Requested By', readonly=True, copy=False)
+    ks_edit_request_date = fields.Datetime(string='Edit Request Date', readonly=True, copy=False)
+
+    ks_cancel_request_reason = fields.Text(string='Cancel Request Reason', readonly=True, copy=False)
+    ks_cancel_request_user_id = fields.Many2one('res.users', string='Cancel Requested By', readonly=True, copy=False)
+    ks_cancel_request_date = fields.Datetime(string='Cancel Request Date', readonly=True, copy=False)
+
+    ks_is_two_level_approval = fields.Boolean(
+        string='Two Level Approval Active',
+        compute='_compute_ks_approval_stage_flags',
+    )
+    ks_lvl1_approved = fields.Boolean(
+        string='Level 1 Approved',
+        compute='_compute_ks_approval_stage_flags',
+    )
+    ks_lvl2_approved = fields.Boolean(
+        string='Level 2 Approved',
+        compute='_compute_ks_approval_stage_flags',
+    )
+
+    @api.constrains('state', 'move_id')
+    def _check_move_id(self):
+        for payment in self:
+            if (
+                payment.state not in ('draft', 'canceled', 'pending_approval', 'edit_pending', 'cancel_pending', 'rejected')
+                and not payment.move_id
+                and payment.outstanding_account_id
+            ):
+                raise ValidationError(_("A payment with an outstanding account cannot be confirmed without having a journal entry."))
 
     def action_view_payment_approval_request(self):
         """Open the linked payment approval request."""
@@ -151,6 +233,22 @@ class AccountPayment(models.Model):
         return super().create(vals_list)
 
     def write(self, vals):
+        if (
+            not self.env.su
+            and not self.env.context.get('skip_payment_edit_approval')
+            and 'state' not in vals
+            and any(f in vals for f in _PROTECTED_FINANCIAL_FIELDS)
+        ):
+            for payment in self:
+                if (
+                    payment.payment_type == 'outbound'
+                    and payment.state in ('in_process', 'paid', 'pending_approval', 'edit_pending', 'cancel_pending')
+                ):
+                    raise UserError(_(
+                        'Outbound payments cannot be modified directly in the current state. '
+                        'Please request Edit Approval first.'
+                    ))
+
         if 'memo' in vals:
             for payment in self:
                 target_state = vals.get('state', payment.state)
@@ -163,102 +261,360 @@ class AccountPayment(models.Model):
                     vals['ks_in_process_datetime'] = fields.Datetime.now()
                 if (payment.ks_memo_updated or 'memo' in vals) and not payment.ks_payment_done_notified:
                     vals['ks_memo_updated_datetime'] = fields.Datetime.now()
-        res = super().write(vals)
-        return res
+        return super().write(vals)
 
-    @api.depends('state', 'approval_line_ids.state', 'approval_line_ids.user_id')
-    @api.depends_context('uid')
-    def _compute_ks_can_approve(self):
-        current_user = self.env.user
-        for rec in self:
-            if rec.state != 'pending_approval':
-                rec.ks_can_approve = False
-                continue
-            my_line = rec.approval_line_ids.filtered(
-                lambda l: l.user_id == current_user and l.state == 'pending'
-            )
-            rec.ks_can_approve = bool(my_line) or current_user.has_group('base.group_system')
+    # ── Approval Helper Methods ───────────────────────────────────────────────
 
-    def action_draft(self):
-        res = super().action_draft()
-        self.write({
-            'ks_payment_done_notified': False,
-            'ks_in_process_datetime': False,
-            'ks_memo_updated': False,
-            'ks_memo_updated_datetime': False,
-        })
-        return res
-
-    def action_submit_and_open_wizard(self):
-        """Submit the payment for Banking Approval directly to all configured approvers
-        without showing a wizard."""
+    def _get_banking_approval_config(self):
         self.ensure_one()
-        if self.state != 'draft':
-            raise UserError(_('Only draft payments can be submitted for approval.'))
-        if self.amount <= 0:
-            raise UserError(_('Payment amount should be greater than 0.'))
-
-        config = self.env['banking.approval.config'].sudo().get_config()
+        config = self.env['banking.approval.config'].sudo().get_config(company_id=self.company_id)
         if not config:
             raise UserError(_(
                 'No active Banking Authorised Approvers configuration found.\n'
                 'Please configure approvers in Accounting > Configuration > Banking Authorised Approvers.'
             ))
+        return config
 
-        approvers = config.get_all_approvers()
-        if not approvers:
+    def _get_active_approval_lines(self):
+        """Return pending approval lines for the lowest pending sequence (active stage)."""
+        self.ensure_one()
+        current_pending = self.approval_line_ids.filtered(
+            lambda l: l.is_current and l.state == 'pending'
+        )
+        if not current_pending:
+            return self.env['vendor.payment.approval.line']
+        min_seq = min(current_pending.mapped('sequence'))
+        return current_pending.filtered(lambda l: l.sequence == min_seq)
+
+    @api.depends(
+        'state', 'payment_type', 'approval_line_ids.state',
+        'approval_line_ids.user_id', 'approval_line_ids.approver_type',
+        'approval_line_ids.is_current', 'approval_line_ids.sequence',
+    )
+    @api.depends_context('uid')
+    def _compute_ks_can_approve(self):
+        current_user = self.env.user
+        for rec in self:
+            if rec.state not in _PENDING_APPROVAL_STATES or rec.payment_type != 'outbound':
+                rec.ks_can_approve = False
+                continue
+            active_lines = rec._get_active_approval_lines()
+            rec.ks_can_approve = bool(active_lines.filtered(lambda l: l.user_id == current_user))
+
+    @api.depends('state', 'request_user_id', 'ks_edit_request_user_id', 'ks_cancel_request_user_id')
+    @api.depends_context('uid')
+    def _compute_ks_is_requester(self):
+        current_user = self.env.user
+        for rec in self:
+            if rec.state == 'edit_pending':
+                rec.ks_is_requester = rec.ks_edit_request_user_id == current_user
+            elif rec.state == 'cancel_pending':
+                rec.ks_is_requester = rec.ks_cancel_request_user_id == current_user
+            else:
+                rec.ks_is_requester = rec.request_user_id == current_user
+
+    @api.depends(
+        'state', 'approval_line_ids.state', 'approval_line_ids.approver_type',
+        'approval_line_ids.is_current',
+    )
+    def _compute_ks_approval_stage_flags(self):
+        for rec in self:
+            current_lines = rec.approval_line_ids.filtered(lambda l: l.is_current)
+            lvl1_lines = current_lines.filtered(lambda l: l.approver_type == 'approver1')
+            lvl2_lines = current_lines.filtered(lambda l: l.approver_type == 'approver2')
+            rec.ks_is_two_level_approval = bool(lvl2_lines)
+            rec.ks_lvl1_approved = bool(lvl1_lines.filtered(lambda l: l.state == 'approved'))
+            rec.ks_lvl2_approved = bool(lvl2_lines.filtered(lambda l: l.state == 'approved'))
+
+    # ── Open Approval Wizards (Confirm / Edit / Cancel / Update) ──────────────
+
+    def _open_banking_approval_wizard(self, request_type, is_update=False):
+        self.ensure_one()
+        config = self._get_banking_approval_config()
+        lvl1_users = config.get_approvers_for_request(request_type, level=1)
+        if not lvl1_users:
             raise UserError(_(
-                'No approvers found in the active Banking Authorised Approvers configuration.\n'
-                'Please assign approver users in Accounting > Configuration > Banking Authorised Approvers.'
-            ))
+                'No Level 1 approvers configured for %s requests.\n'
+                'Please configure them in Accounting > Configuration > Banking Authorised Approvers.'
+            ) % request_type)
+        if config.is_two_way_approval() and not config.get_approvers_for_request(request_type, level=2):
+            raise UserError(_(
+                'No Level 2 approvers configured for %s requests.\n'
+                'Please configure them in Accounting > Configuration > Banking Authorised Approvers.'
+            ) % request_type)
 
-        # Build approval lines for all configured approvers
-        lines = [(5, 0, 0)]
-        seq = 10
-        for user in approvers:
-            app_type = 'approver1'
-            if (
-                config.ks_approval_mode == 'two_way'
-                and user in config.ks_approver_2_ids
-                and user not in config.ks_approver_1_ids
-            ):
-                app_type = 'approver2'
-            lines.append((0, 0, {
+        titles = {
+            'confirm': _('Submit Payment for Approval'),
+            'edit': _('Request Edit Approval'),
+            'cancel': _('Request Cancellation Approval'),
+        }
+        title = _('Update Approvers') if is_update else titles.get(request_type, _('Banking Approval'))
+        view_id = self.env.ref('bora_purchase_payment.view_banking_payment_approval_wizard_form', raise_if_not_found=False)
+        action = {
+            'name': title,
+            'type': 'ir.actions.act_window',
+            'res_model': 'banking.payment.approval.wizard',
+            'view_mode': 'form',
+            'target': 'new',
+            'context': {
+                'active_id': self.id,
+                'default_payment_id': self.id,
+                'default_request_type': request_type,
+                'default_is_update_mode': is_update,
+            },
+        }
+        if view_id:
+            action['views'] = [(view_id.id, 'form')]
+        return action
+
+    def action_submit_and_open_wizard(self):
+        """Open Banking Approval wizard to select Level 1 / Level 2 approvers (specific or All)."""
+        self.ensure_one()
+        if self.payment_type != 'outbound':
+            raise UserError(_('Banking Authorised Approver applies only to outbound payments.'))
+        if self.state != 'draft':
+            raise UserError(_('Only draft payments can be submitted for approval.'))
+        if self.amount <= 0:
+            raise UserError(_('Payment amount should be greater than 0.'))
+        return self._open_banking_approval_wizard('confirm', is_update=False)
+
+    def action_request_edit_wizard(self):
+        """Open Banking Approval wizard to request Edit approval for a posted outbound payment."""
+        self.ensure_one()
+        if self.payment_type != 'outbound':
+            raise UserError(_('Banking Authorised Approver applies only to outbound payments.'))
+        if self.state not in ('in_process', 'paid'):
+            raise UserError(_('Only posted payments can be requested for edit approval.'))
+        return self._open_banking_approval_wizard('edit', is_update=False)
+
+    def action_request_cancel_wizard(self):
+        """Open Banking Approval wizard to request Cancellation approval for a posted outbound payment."""
+        self.ensure_one()
+        if self.payment_type != 'outbound':
+            raise UserError(_('Banking Authorised Approver applies only to outbound payments.'))
+        if self.state not in ('in_process', 'paid'):
+            raise UserError(_('Only posted payments can be requested for cancellation approval.'))
+        return self._open_banking_approval_wizard('cancel', is_update=False)
+
+    def action_update_approvals(self):
+        """Allow requester to update approvers while request is pending."""
+        self.ensure_one()
+        if self.state not in _PENDING_APPROVAL_STATES:
+            raise UserError(_('Update Approvals is only available for pending approval requests.'))
+        if not self.ks_is_requester:
+            raise UserError(_('Only the user who requested this approval can update the approvers.'))
+        req_type = self.ks_active_request_type or (
+            'edit' if self.state == 'edit_pending' else
+            'cancel' if self.state == 'cancel_pending' else
+            'confirm'
+        )
+        return self._open_banking_approval_wizard(req_type, is_update=True)
+
+    def action_withdraw_approval_request(self):
+        """Allow requester to withdraw a pending edit or cancel approval request."""
+        for rec in self:
+            if rec.state not in ('edit_pending', 'cancel_pending'):
+                raise UserError(_('Only pending edit or cancel requests can be withdrawn.'))
+            if not rec.ks_is_requester:
+                raise UserError(_('Only the original requester can withdraw this request.'))
+            rec._cancel_other_payment_approval_activities()
+            rec.approval_line_ids.filtered(lambda l: l.is_current and l.state == 'pending').write({
+                'state': 'cancelled',
+                'remark': _('Withdrawn by %s') % self.env.user.name,
+                'action_date': fields.Datetime.now(),
+            })
+            restore_state = rec.ks_pre_approval_state or 'in_process'
+            rec.with_context(skip_payment_edit_approval=True).write({
+                'state': restore_state,
+                'ks_pre_approval_state': False,
+                'ks_active_request_type': False,
+            })
+            rec.message_post(
+                body=_('Approval request withdrawn by <b>%s</b>.') % self.env.user.name,
+                subject=_('Approval Request Withdrawn'),
+            )
+        return True
+
+    # ── Submit & Update Execution (called from wizard) ────────────────────────
+
+    def _build_approval_line_commands(self, request_type, approver1_users, approver2_users):
+        commands = []
+        for user in approver1_users:
+            commands.append((0, 0, {
                 'user_id': user.id,
-                'approver_type': app_type,
-                'sequence': seq,
+                'approver_type': 'approver1',
+                'request_type': request_type,
+                'sequence': 10,
                 'state': 'pending',
+                'is_current': True,
             }))
-            seq += 10
+        for user in approver2_users:
+            commands.append((0, 0, {
+                'user_id': user.id,
+                'approver_type': 'approver2',
+                'request_type': request_type,
+                'sequence': 20,
+                'state': 'pending',
+                'is_current': True,
+            }))
+        return commands
 
-        self.write({
-            'state': 'pending_approval',
-            'request_user_id': self.env.user.id,
-            'request_date': fields.Datetime.now(),
-            'approval_line_ids': lines,
-            'ks_payment_approved': False,
+    def _submit_banking_approval_request(self, request_type, approver1_users, approver2_users=None, reason=''):
+        self.ensure_one()
+        approver2_users = approver2_users or self.env['res.users']
+
+        if request_type == 'confirm' and self.state != 'draft':
+            raise UserError(_('Only draft payments can be submitted for confirmation approval.'))
+        if request_type in ('edit', 'cancel') and self.state not in ('in_process', 'paid'):
+            raise UserError(_('Only posted payments can be submitted for %s approval.') % request_type)
+
+        # Archive any prior approval lines so full audit history is kept
+        old_current = self.approval_line_ids.filtered(lambda l: l.is_current)
+        if old_current:
+            old_current.filtered(lambda l: l.state == 'pending').write({'state': 'cancelled'})
+            old_current.write({'is_current': False})
+
+        line_cmds = self._build_approval_line_commands(request_type, approver1_users, approver2_users)
+
+        now = fields.Datetime.now()
+        write_vals = {
+            'approval_line_ids': line_cmds,
+            'ks_active_request_type': request_type,
             'approve_reason': False,
             'reject_reason': False,
             'reject_user_id': False,
             'reject_date': False,
-        })
+        }
 
-        # Create To-Do activity for all approvers
-        self._create_banking_approval_activities(approvers)
+        if request_type == 'confirm':
+            write_vals.update({
+                'state': 'pending_approval',
+                'ks_pre_approval_state': 'draft',
+                'request_user_id': self.env.user.id,
+                'request_date': now,
+                'ks_payment_approved': False,
+            })
+        elif request_type == 'edit':
+            write_vals.update({
+                'state': 'edit_pending',
+                'ks_pre_approval_state': self.state,
+                'ks_edit_request_user_id': self.env.user.id,
+                'ks_edit_request_date': now,
+                'ks_edit_request_reason': reason or '',
+                'ks_edit_approved': False,
+            })
+        elif request_type == 'cancel':
+            write_vals.update({
+                'state': 'cancel_pending',
+                'ks_pre_approval_state': self.state,
+                'ks_cancel_request_user_id': self.env.user.id,
+                'ks_cancel_request_date': now,
+                'ks_cancel_request_reason': reason or '',
+            })
 
-        approver_names = ", ".join(approvers.mapped('name'))
-        self.message_post(
-            body=_(
-                'Payment submitted for approval to Banking Authorised Approver(s): <b>%s</b>.'
-            ) % approver_names,
-            subject=_('Payment Submitted for Approval'),
+        self.with_context(skip_payment_edit_approval=True).write(write_vals)
+
+        req_label = dict(self._fields['ks_active_request_type'].selection).get(request_type, request_type)
+        lvl1_names = ', '.join(approver1_users.mapped('name'))
+        msg = _('Payment <b>%s</b> request submitted by <b>%s</b>. Level 1 Approver(s): <b>%s</b>.') % (
+            req_label, self.env.user.name, lvl1_names
         )
+        if approver2_users:
+            msg += _(' Level 2 Approver(s): <b>%s</b>.') % ', '.join(approver2_users.mapped('name'))
+        if reason:
+            msg += _('<br/>Reason: %s') % reason
+        self.message_post(
+            body=msg,
+            subject=_('Banking Payment %s Approval Requested') % req_label,
+        )
+
+        # Notify ONLY Level 1 approvers now; Level 2 is notified after Level 1 approves
+        self._notify_next_approver()
         return True
 
-    def _create_banking_approval_activities(self, approvers):
-        """Create a To-Do activity on this payment for each configured approver."""
+    def _update_banking_approval_request(self, request_type, approver1_users, approver2_users=None, reason='', preserve_pm1=False):
         self.ensure_one()
+        approver2_users = approver2_users or self.env['res.users']
+        if self.state not in _PENDING_APPROVAL_STATES:
+            raise UserError(_('Only pending approval requests can be updated.'))
+
         self._cancel_other_payment_approval_activities()
+
+        current_lines = self.approval_line_ids.filtered(lambda l: l.is_current)
+        if preserve_pm1:
+            lvl2_lines = current_lines.filtered(lambda l: l.approver_type == 'approver2')
+            if lvl2_lines:
+                lvl2_lines.filtered(lambda l: l.state == 'pending').write({
+                    'state': 'cancelled',
+                    'remark': _('Approver updated by %s') % self.env.user.name,
+                })
+                lvl2_lines.write({'is_current': False})
+            cmds = self._build_approval_line_commands(request_type, self.env['res.users'], approver2_users)
+        else:
+            current_lines.filtered(lambda l: l.state == 'pending').write({
+                'state': 'cancelled',
+                'remark': _('Approver updated by %s') % self.env.user.name,
+            })
+            current_lines.write({'is_current': False})
+            cmds = self._build_approval_line_commands(request_type, approver1_users, approver2_users)
+
+        write_vals = {'approval_line_ids': cmds}
+        if request_type == 'edit' and reason is not None:
+            write_vals['ks_edit_request_reason'] = reason or ''
+        elif request_type == 'cancel' and reason is not None:
+            write_vals['ks_cancel_request_reason'] = reason or ''
+
+        self.with_context(skip_payment_edit_approval=True).write(write_vals)
+        self.message_post(
+            body=_('Approval request updated by <b>%s</b>.') % self.env.user.name,
+            subject=_('Approval Request Updated'),
+        )
+        self._notify_next_approver()
+        return True
+
+    # ── Notification Helpers ──────────────────────────────────────────────────
+
+    def _get_approval_activity_summary(self, request_type):
+        self.ensure_one()
+        display_ref = self.name or (self.ks_purchase_order_id and self.ks_purchase_order_id.name) or _('Draft Payment')
+        if request_type == 'edit':
+            return _('Banking Payment Edit Approval: %s') % display_ref
+        if request_type == 'cancel':
+            return _('Banking Payment Cancel Approval: %s') % display_ref
+        return _('Banking Payment Approval: %s') % display_ref
+
+    def _notify_next_approver(self):
+        """Notify ONLY the users in the current active approval level (Level 1 first, then Level 2)."""
+        self.ensure_one()
+        active_lines = self._get_active_approval_lines()
+        if not active_lines:
+            return
+        approvers = active_lines.mapped('user_id').filtered(lambda u: u.active and not u.share)
+        if not approvers:
+            return
+
+        request_type = self.ks_active_request_type or (
+            'edit' if self.state == 'edit_pending' else
+            'cancel' if self.state == 'cancel_pending' else
+            'confirm'
+        )
+        stage_label = _('Level 2') if active_lines[0].approver_type == 'approver2' else _('Level 1')
+        req_title_map = {
+            'confirm': _('Payment Confirmation Approval Request'),
+            'edit': _('Payment Edit Approval Request'),
+            'cancel': _('Payment Cancellation Approval Request'),
+        }
+        req_title = req_title_map.get(request_type, _('Payment Approval Request'))
+        requester = (
+            self.ks_edit_request_user_id if request_type == 'edit' else
+            self.ks_cancel_request_user_id if request_type == 'cancel' else
+            self.request_user_id
+        ) or self.env.user
+        reason = (
+            self.ks_edit_request_reason if request_type == 'edit' else
+            self.ks_cancel_request_reason if request_type == 'cancel' else
+            ''
+        )
 
         todo_type = self.env.ref('mail.mail_activity_data_todo', raise_if_not_found=False)
         activity_type_id = todo_type.id if todo_type else False
@@ -270,37 +626,83 @@ class AccountPayment(models.Model):
         memo = self.memo or _('N/A')
         date_str = str(self.date or fields.Date.context_today(self))
 
-        summary = _('Banking Payment Approval: %s') % display_ref
+        summary = self._get_approval_activity_summary(request_type)
+        reason_html = f"<li><strong>Reason:</strong> {reason}</li>" if reason else ""
         note = _(
-            "<p><strong>Payment Approval Request</strong></p>"
+            "<p><strong>%(title)s (%(stage)s)</strong></p>"
             "<ul>"
-            "<li><strong>Payment:</strong> %s</li>"
-            "<li><strong>Partner / Vendor:</strong> %s</li>"
-            "<li><strong>Amount:</strong> %s</li>"
-            "<li><strong>Memo:</strong> %s</li>"
-            "<li><strong>Date:</strong> %s</li>"
-            "<li><strong>Requested By:</strong> %s</li>"
+            "<li><strong>Payment:</strong> %(ref)s</li>"
+            "<li><strong>Partner / Vendor:</strong> %(vendor)s</li>"
+            "<li><strong>Amount:</strong> %(amount)s</li>"
+            "<li><strong>Memo:</strong> %(memo)s</li>"
+            "<li><strong>Date:</strong> %(date)s</li>"
+            "<li><strong>Requested By:</strong> %(requester)s</li>"
+            "%(reason)s"
             "</ul>"
-        ) % (
-            display_ref,
-            vendor_name,
-            formatted_amount,
-            memo,
-            date_str,
-            self.env.user.name,
-        )
+        ) % {
+            'title': req_title,
+            'stage': stage_label,
+            'ref': display_ref,
+            'vendor': vendor_name,
+            'amount': formatted_amount,
+            'memo': memo,
+            'date': date_str,
+            'requester': requester.name,
+            'reason': reason_html,
+        }
 
         for user in approvers:
+            existing = self.activity_ids.filtered(
+                lambda a: a.user_id == user and 'Approval' in (a.summary or '') and 'Banking Payment' in (a.summary or '')
+            )
+            if not existing:
+                try:
+                    self.activity_schedule(
+                        act_type_xmlid='mail.mail_activity_data_todo',
+                        activity_type_id=activity_type_id,
+                        user_id=user.id,
+                        summary=summary,
+                        note=note,
+                    )
+                except Exception as e:
+                    _logger.warning("Failed to schedule approval activity on payment %s for user %s: %s", self.id, user.id, e)
+
             try:
-                self.activity_schedule(
-                    act_type_xmlid='mail.mail_activity_data_todo',
-                    activity_type_id=activity_type_id,
-                    user_id=user.id,
-                    summary=summary,
-                    note=note,
+                self.env['bus.bus']._sendone(
+                    user.partner_id,
+                    'simple_notification',
+                    {
+                        'type': 'info',
+                        'title': summary,
+                        'message': _('%s (%s) — %s (%s)') % (req_title, stage_label, display_ref, formatted_amount),
+                        'sticky': False,
+                    },
                 )
             except Exception as e:
-                _logger.warning("Failed to schedule approval activity on payment %s for user %s: %s", self.id, user.id, e)
+                _logger.warning("Failed to send bus notification to user %s: %s", user.id, e)
+
+        try:
+            self.message_post(
+                body=note,
+                subject=summary,
+                partner_ids=approvers.mapped('partner_id').ids,
+                message_type='notification',
+                subtype_xmlid='mail.mt_note',
+            )
+        except Exception as e:
+            _logger.warning("Failed to post targeted notification on payment %s: %s", self.id, e)
+
+    def _create_banking_approval_activities(self, approvers):
+        """Backward-compatible wrapper that delegates to active-stage notification."""
+        self.ensure_one()
+        return self._notify_next_approver()
+
+    def _is_approval_activity(self, activity):
+        summary = activity.summary or ''
+        return (
+            ('Banking Payment' in summary and 'Approval' in summary)
+            or 'Payment Approval' in summary
+        )
 
     def _mark_payment_approval_activity_done(self, user, feedback=''):
         """Mark the approval to-do activity for the given user as done."""
@@ -308,7 +710,7 @@ class AccountPayment(models.Model):
             ('res_model', '=', 'account.payment'),
             ('res_id', '=', self.id),
             ('user_id', '=', user.id),
-        ]).filtered(lambda a: 'Payment Approval' in (a.summary or ''))
+        ]).filtered(self._is_approval_activity)
         for act in activities:
             try:
                 act.with_context(skip_activity_approval_hook=True).action_feedback(feedback=feedback)
@@ -327,146 +729,399 @@ class AccountPayment(models.Model):
         ]
         if excluded_user:
             domain.append(('user_id', '!=', excluded_user.id))
-        activities = self.env['mail.activity'].sudo().search(domain).filtered(
-            lambda a: 'Payment Approval' in (a.summary or '')
-        )
+        activities = self.env['mail.activity'].sudo().search(domain).filtered(self._is_approval_activity)
         if activities:
             try:
                 activities.unlink()
             except Exception as e:
                 _logger.warning("Failed to unlink approval activities on payment %s: %s", self.id, e)
 
+    # ── Approve / Reject / Standard Actions ───────────────────────────────────
+
     def action_post(self):
-        for payment in self:
-            if payment.state == 'pending_approval':
-                raise UserError(_('This payment is pending approval and cannot be posted yet.'))
-            if payment.state == 'draft' and not payment.ks_payment_approved:
-                if self.env.context.get('skip_payment_approval'):
-                    continue
-                return payment.action_submit_and_open_wizard()
+        outbound_unapproved = self.filtered(
+            lambda p: p.payment_type == 'outbound'
+            and (p.state in _PENDING_APPROVAL_STATES or (p.state == 'draft' and not p.ks_payment_approved))
+        )
+        if outbound_unapproved and not self.env.context.get('skip_payment_approval'):
+            if len(self) == 1:
+                payment = self[0]
+                if payment.state in _PENDING_APPROVAL_STATES:
+                    raise UserError(_('This payment has a pending approval request and cannot be posted yet.'))
+                if payment.state == 'draft' and not payment.ks_payment_approved:
+                    return payment.action_submit_and_open_wizard()
+            else:
+                for payment in outbound_unapproved:
+                    if payment.state in _PENDING_APPROVAL_STATES:
+                        raise UserError(_('Payment %s has a pending approval request and cannot be posted yet.') % (payment.name or payment.id))
+                raise UserError(_(
+                    'Outbound payments require Banking Authorised Approval before posting. '
+                    'Please open each payment and click "Submit for Approval".'
+                ))
+
         res = super(AccountPayment, self.with_context(skip_payment_approval=True)).action_post()
         for payment in self:
+            vals_to_write = {}
+            if payment.ks_edit_approved:
+                vals_to_write['ks_edit_approved'] = False
             if payment.state in ('in_process', 'paid') and not payment.ks_in_process_datetime:
-                payment.ks_in_process_datetime = fields.Datetime.now()
+                vals_to_write['ks_in_process_datetime'] = fields.Datetime.now()
+            if vals_to_write:
+                payment.with_context(skip_payment_edit_approval=True).write(vals_to_write)
         return res
 
     def _do_approve(self, reason):
-        """Approve this payment. If any one configured approver approves, the payment
-        is approved, remaining lines are cancelled, the approver's activity is marked done,
-        and other approvers' activities are cancelled automatically."""
+        """Approve current active level for Confirm, Edit, or Cancel request."""
         self.ensure_one()
-        if self.state != 'pending_approval':
-            raise UserError(_('Only pending payments can be approved.'))
-        current_user = self.env.user
-        my_line = self.approval_line_ids.filtered(
-            lambda l: l.user_id == current_user and l.state == 'pending'
-        )[:1]
-        if not my_line and current_user.has_group('base.group_system'):
-            my_line = self.approval_line_ids.filtered(lambda l: l.state == 'pending')[:1]
-        if not my_line:
-            raise UserError(_('You are not an approver for this payment, or it has already been processed.'))
+        if self.state not in _PENDING_APPROVAL_STATES:
+            raise UserError(_('Only pending approval payments can be approved.'))
 
-        # 1. Mark this approver's line as approved
+        current_user = self.env.user
+        active_lines = self._get_active_approval_lines()
+        my_line = active_lines.filtered(lambda l: l.user_id == current_user)[:1]
+        if not my_line:
+            raise UserError(_(
+                'You are not an authorised approver for the current level of this payment, '
+                'or it has already been processed.'
+            ))
+
+        if my_line.approver_type == 'approver2':
+            approver1_done = self.approval_line_ids.filtered(
+                lambda l: l.is_current and l.approver_type == 'approver1' and l.state == 'approved'
+            )
+            if not approver1_done:
+                raise UserError(_('Level 1 Approver must approve before Level 2 Approver can approve.'))
+
+        now = fields.Datetime.now()
         my_line.write({
             'state': 'approved',
             'remark': reason or '',
-            'action_date': fields.Datetime.now(),
+            'action_date': now,
         })
 
-        # 2. Cancel all remaining pending approval lines
-        remaining_lines = self.approval_line_ids.filtered(
-            lambda l: l.state == 'pending' and l.id != my_line.id
-        )
-        if remaining_lines:
-            remaining_lines.write({
+        # Cancel other pending lines at the same level (when "All" was selected)
+        other_same_level = active_lines.filtered(lambda l: l.id != my_line.id and l.state == 'pending')
+        if other_same_level:
+            other_same_level.write({
                 'state': 'cancelled',
                 'remark': _('Approval no longer required (approved by %s)') % current_user.name,
+                'action_date': now,
             })
 
-        # 3. Mark the approver's to-do activity as done
         self._mark_payment_approval_activity_done(
             current_user,
-            feedback=_('Payment Approved: %s') % (reason or _('Approved'))
+            feedback=_('Approved: %s') % (reason or _('Approved')),
+        )
+        # Cancel activities of other approvers at this completed level
+        for other_user in other_same_level.mapped('user_id'):
+            acts = self.env['mail.activity'].sudo().search([
+                ('res_model', '=', 'account.payment'),
+                ('res_id', '=', self.id),
+                ('user_id', '=', other_user.id),
+            ]).filtered(self._is_approval_activity)
+            if acts:
+                acts.unlink()
+
+        stage_label = _('Level 2') if my_line.approver_type == 'approver2' else _('Level 1')
+        request_type = self.ks_active_request_type or (
+            'edit' if self.state == 'edit_pending' else
+            'cancel' if self.state == 'cancel_pending' else
+            'confirm'
         )
 
-        # 4. Cancel all other approvers' to-do activities automatically
+        # Check if another approval level remains (e.g. Level 2 in Two Level mode)
+        next_pending = self._get_active_approval_lines()
+        if next_pending:
+            self.message_post(
+                body=_(
+                    '%(stage)s approved by <b>%(user)s</b>. Reason: %(reason)s<br/>'
+                    'Forwarding to Level 2 Approver(s).'
+                ) % {
+                    'stage': stage_label,
+                    'user': current_user.name,
+                    'reason': reason or _('None'),
+                },
+                subject=_('Level 1 Approved'),
+            )
+            self._notify_next_approver()
+            return True
+
+        # All required levels approved — execute final action
         self._cancel_other_payment_approval_activities(excluded_user=current_user)
 
-        # 5. Set payment approved and restore to draft for posting
-        self.write({
-            'ks_payment_approved': True,
-            'approve_reason': reason or '',
-            'state': 'draft',
-        })
+        if request_type == 'confirm':
+            self.with_context(skip_payment_edit_approval=True).write({
+                'ks_payment_approved': True,
+                'ks_edit_approved': False,
+                'approve_reason': reason or '',
+                'state': 'draft',
+                'ks_active_request_type': False,
+                'ks_pre_approval_state': False,
+            })
+            self.message_post(
+                body=_('Payment approved by <b>%s</b> (%s). Posting payment voucher. Reason: %s') % (
+                    current_user.name, stage_label, reason or _('None')
+                ),
+                subject=_('Payment Approved & Posted'),
+            )
+            res = super(AccountPayment, self.with_context(skip_payment_approval=True)).action_post()
+            for payment in self:
+                if payment.state in ('in_process', 'paid') and not payment.ks_in_process_datetime:
+                    payment.ks_in_process_datetime = fields.Datetime.now()
+            return res
 
-        self.message_post(
-            body=_('Payment approved by <b>%s</b>. Reason: %s') % (current_user.name, reason or _('None')),
-            subject=_('Payment Approved'),
-        )
+        elif request_type == 'edit':
+            restore_state = self.ks_pre_approval_state or 'in_process'
+            self.with_context(skip_payment_edit_approval=True).write({
+                'state': restore_state,
+                'approve_reason': reason or '',
+                'ks_edit_approved': True,
+                'ks_payment_approved': False,
+                'ks_active_request_type': False,
+                'ks_pre_approval_state': False,
+            })
+            super(AccountPayment, self.with_context(skip_payment_edit_approval=True)).action_draft()
+            self.with_context(skip_payment_edit_approval=True).write({
+                'ks_edit_approved': True,
+                'ks_payment_approved': False,
+            })
+            self.message_post(
+                body=_(
+                    'Edit request approved by <b>%s</b> (%s). Payment reset to Draft for editing. '
+                    'Reason: %s'
+                ) % (current_user.name, stage_label, reason or _('None')),
+                subject=_('Payment Edit Approved'),
+            )
+            if self.ks_edit_request_user_id:
+                self.env['bus.bus']._sendone(
+                    self.ks_edit_request_user_id.partner_id,
+                    'simple_notification',
+                    {
+                        'type': 'success',
+                        'title': _('Payment Edit Approved'),
+                        'message': _('Your edit request for %s has been approved.') % (self.name or _('Payment')),
+                        'sticky': True,
+                    },
+                )
+            return True
 
-        # 6. Post payment
-        res = super(AccountPayment, self.with_context(skip_payment_approval=True)).action_post()
+        elif request_type == 'cancel':
+            restore_state = self.ks_pre_approval_state or 'in_process'
+            self.with_context(skip_payment_edit_approval=True).write({
+                'state': restore_state,
+                'approve_reason': reason or '',
+                'ks_active_request_type': False,
+                'ks_pre_approval_state': False,
+            })
+            res = super(AccountPayment, self.with_context(skip_payment_cancel_approval=True)).action_cancel()
+            self.message_post(
+                body=_(
+                    'Cancellation request approved by <b>%s</b> (%s). Payment cancelled. '
+                    'Reason: %s'
+                ) % (current_user.name, stage_label, reason or _('None')),
+                subject=_('Payment Cancellation Approved'),
+            )
+            if self.ks_cancel_request_user_id:
+                self.env['bus.bus']._sendone(
+                    self.ks_cancel_request_user_id.partner_id,
+                    'simple_notification',
+                    {
+                        'type': 'success',
+                        'title': _('Payment Cancellation Approved'),
+                        'message': _('Your cancellation request for %s has been approved.') % (self.name or _('Payment')),
+                        'sticky': True,
+                    },
+                )
+            return res
 
-        # 7. Record in_process timestamp for delayed 20-min notification
-        for payment in self:
-            if payment.state in ('in_process', 'paid') and not payment.ks_in_process_datetime:
-                payment.ks_in_process_datetime = fields.Datetime.now()
-
-        return res
+        return True
 
     def _do_reject(self, reason):
-        """Reject this payment. Marks line rejected, cancels remaining lines,
-        marks approver activity done, and cancels other activities."""
+        """Reject the current active level for Confirm, Edit, or Cancel request."""
         self.ensure_one()
-        if self.state != 'pending_approval':
-            raise UserError(_('Only pending payments can be rejected.'))
-        current_user = self.env.user
-        my_line = self.approval_line_ids.filtered(
-            lambda l: l.user_id == current_user and l.state == 'pending'
-        )[:1]
-        if not my_line and current_user.has_group('base.group_system'):
-            my_line = self.approval_line_ids.filtered(lambda l: l.state == 'pending')[:1]
-        if not my_line:
-            raise UserError(_('You are not an approver for this payment, or it has already been processed.'))
+        if self.state not in _PENDING_APPROVAL_STATES:
+            raise UserError(_('Only pending approval payments can be rejected.'))
 
+        current_user = self.env.user
+        active_lines = self._get_active_approval_lines()
+        my_line = active_lines.filtered(lambda l: l.user_id == current_user)[:1]
+        if not my_line:
+            raise UserError(_(
+                'You are not an authorised approver for the current level of this payment, '
+                'or it has already been processed.'
+            ))
+
+        now = fields.Datetime.now()
         my_line.write({
             'state': 'rejected',
             'remark': reason or '',
-            'action_date': fields.Datetime.now(),
+            'action_date': now,
         })
         remaining_lines = self.approval_line_ids.filtered(
-            lambda l: l.state == 'pending' and l.id != my_line.id
+            lambda l: l.is_current and l.state == 'pending' and l.id != my_line.id
         )
         if remaining_lines:
             remaining_lines.write({
                 'state': 'cancelled',
-                'remark': _('Payment rejected by %s') % current_user.name,
+                'remark': _('Rejected by %s') % current_user.name,
+                'action_date': now,
             })
 
         self._mark_payment_approval_activity_done(
             current_user,
-            feedback=_('Payment Rejected: %s') % (reason or _('Rejected'))
+            feedback=_('Rejected: %s') % (reason or _('Rejected')),
         )
         self._cancel_other_payment_approval_activities(excluded_user=current_user)
 
-        self.write({
-            'state': 'rejected',
-            'reject_reason': reason or '',
-            'reject_user_id': current_user.id,
-            'reject_date': fields.Datetime.now(),
-        })
-
-        self.message_post(
-            body=_('Payment was <b>rejected</b> by %s. Reason: %s') % (current_user.name, reason or _('None')),
-            subject=_('Payment Rejected'),
+        request_type = self.ks_active_request_type or (
+            'edit' if self.state == 'edit_pending' else
+            'cancel' if self.state == 'cancel_pending' else
+            'confirm'
         )
+
+        if request_type in ('edit', 'cancel'):
+            restore_state = self.ks_pre_approval_state or 'in_process'
+            self.with_context(skip_payment_edit_approval=True).write({
+                'state': restore_state,
+                'reject_reason': reason or '',
+                'reject_user_id': current_user.id,
+                'reject_date': now,
+                'ks_active_request_type': False,
+                'ks_pre_approval_state': False,
+            })
+            req_label = _('Edit') if request_type == 'edit' else _('Cancellation')
+            self.message_post(
+                body=_('Payment <b>%s</b> request was <b>rejected</b> by %s. Reason: %s') % (
+                    req_label, current_user.name, reason or _('None')
+                ),
+                subject=_('Payment %s Rejected') % req_label,
+            )
+            requester = self.ks_edit_request_user_id if request_type == 'edit' else self.ks_cancel_request_user_id
+            if requester:
+                self.env['bus.bus']._sendone(
+                    requester.partner_id,
+                    'simple_notification',
+                    {
+                        'type': 'danger',
+                        'title': _('Payment %s Rejected') % req_label,
+                        'message': _('Your %s request for %s was rejected.') % (
+                            request_type, self.name or _('Payment')
+                        ),
+                        'sticky': True,
+                    },
+                )
+        else:
+            self.with_context(skip_payment_edit_approval=True).write({
+                'state': 'rejected',
+                'reject_reason': reason or '',
+                'reject_user_id': current_user.id,
+                'reject_date': now,
+                'ks_active_request_type': False,
+                'ks_pre_approval_state': False,
+            })
+            self.message_post(
+                body=_('Payment was <b>rejected</b> by %s. Reason: %s') % (current_user.name, reason or _('None')),
+                subject=_('Payment Rejected'),
+            )
         return True
 
     def action_reset_to_draft(self):
-        res = super().action_reset_to_draft()
-        for payment in self:
+        for rec in self:
+            if rec.state in ('edit_pending', 'cancel_pending'):
+                raise UserError(_(
+                    'Use "Withdraw Request" to cancel a pending edit or cancellation approval request.'
+                ))
+            if rec.state not in ('pending_approval', 'rejected'):
+                raise UserError(_('Only pending or rejected payments can be reset to draft.'))
+            rec._cancel_other_payment_approval_activities()
+            rec.approval_line_ids.filtered(lambda l: l.is_current and l.state == 'pending').write({
+                'state': 'cancelled',
+                'remark': _('Reset to draft by %s') % self.env.user.name,
+            })
+            rec.approval_line_ids.filtered(lambda l: l.is_current).write({'is_current': False})
+        self.write({
+            'state': 'draft',
+            'ks_payment_approved': False,
+            'ks_edit_approved': False,
+            'ks_active_request_type': False,
+            'ks_pre_approval_state': False,
+            'approve_reason': False,
+            'reject_reason': False,
+            'reject_user_id': False,
+            'reject_date': False,
+        })
+        return True
+
+    def action_draft(self):
+        if any(p.state in ('edit_pending', 'cancel_pending') for p in self) and not self.env.context.get('skip_payment_edit_approval'):
+            raise UserError(_('Cannot reset to draft while an edit or cancellation approval request is pending.'))
+
+        pending_or_rejected = self.filtered(lambda p: p.state in ('pending_approval', 'rejected'))
+        if pending_or_rejected:
+            pending_or_rejected.action_reset_to_draft()
+
+        remaining = self - pending_or_rejected
+        if not remaining:
+            return True
+
+        outbound_posted = remaining.filtered(
+            lambda p: p.payment_type == 'outbound' and p.state in ('in_process', 'paid')
+        )
+        if outbound_posted and not self.env.context.get('skip_payment_edit_approval'):
+            if len(remaining) == 1:
+                return outbound_posted[0].action_request_edit_wizard()
+            raise UserError(_(
+                'Posted outbound payments require Edit Approval before resetting to draft.'
+            ))
+
+        res = super(AccountPayment, remaining).action_draft()
+        for payment in remaining:
             payment._cancel_other_payment_approval_activities()
+        vals = {
+            'ks_payment_done_notified': False,
+            'ks_in_process_datetime': False,
+            'ks_memo_updated': False,
+            'ks_memo_updated_datetime': False,
+            'ks_payment_approved': False,
+            'ks_active_request_type': False,
+            'ks_pre_approval_state': False,
+        }
+        if not self.env.context.get('skip_payment_edit_approval'):
+            vals['ks_edit_approved'] = False
+        remaining.with_context(skip_payment_edit_approval=True).write(vals)
         return res
+
+    def action_cancel(self):
+        if any(p.state in ('edit_pending', 'cancel_pending') for p in self) and not self.env.context.get('skip_payment_cancel_approval'):
+            raise UserError(_('Cannot cancel while an edit or cancellation approval request is pending.'))
+
+        outbound_posted = self.filtered(
+            lambda p: p.payment_type == 'outbound' and p.state in ('in_process', 'paid')
+        )
+        if outbound_posted and not self.env.context.get('skip_payment_cancel_approval'):
+            if len(self) == 1:
+                return outbound_posted[0].action_request_cancel_wizard()
+            raise UserError(_(
+                'Posted outbound payments require Cancellation Approval before cancelling.'
+            ))
+
+        for payment in self:
+            if payment.state == 'pending_approval':
+                payment._cancel_other_payment_approval_activities()
+                payment.approval_line_ids.filtered(lambda l: l.is_current and l.state == 'pending').write({
+                    'state': 'cancelled',
+                    'remark': _('Cancelled by %s') % self.env.user.name,
+                })
+                payment.approval_line_ids.filtered(lambda l: l.is_current).write({'is_current': False})
+        res = super().action_cancel()
+        self.with_context(skip_payment_edit_approval=True).write({
+            'ks_active_request_type': False,
+            'ks_pre_approval_state': False,
+            'ks_edit_approved': False,
+        })
+        return res
+
+    # ── Payment Done Notification Cron & Activities ───────────────────────────
 
     @api.model
     def _get_or_create_processed_activity_type(self):
@@ -520,12 +1175,10 @@ class AccountPayment(models.Model):
                     ('purchase_order_id', '=', po.id)
                 ], order='id desc', limit=1)
 
-            # If no PO and no Req, nothing to notify
             if not po and not req:
                 payment.ks_payment_done_notified = True
                 continue
 
-            # Format activity details
             currency_symbol = payment.currency_id.symbol or payment.currency_id.name or ''
             formatted_amount = f"{currency_symbol} {payment.amount:,.2f}".strip()
             po_name = po.name if po else _('N/A')
@@ -569,7 +1222,6 @@ class AccountPayment(models.Model):
             activity_type_id = processed_type.id if processed_type else False
             act_type_xmlid = 'bora_purchase_payment.mail_activity_data_processed' if processed_type else 'mail.mail_activity_data_todo'
 
-            # 1. PURCHASE ORDER FORM: Activities & chatter message for PO followers
             if po:
                 po_users = po.message_follower_ids.mapped('partner_id.user_ids').filtered(
                     lambda u: u.active and not u.share
@@ -603,7 +1255,6 @@ class AccountPayment(models.Model):
                 except Exception as e:
                     _logger.warning("Failed to post payment done message on PO %s: %s", po.id, e)
 
-            # 2. APPROVAL REQUEST FORM: Activities & chatter message for Request followers & approvers
             if req:
                 req_users = req.message_follower_ids.mapped('partner_id.user_ids').filtered(
                     lambda u: u.active and not u.share
@@ -676,7 +1327,6 @@ class AccountPayment(models.Model):
         from datetime import timedelta
         cutoff = fields.Datetime.now() - timedelta(minutes=1)
 
-        # 1. Backfill any existing in_process/paid payment where memo was already updated
         unmarked = self.search([
             ('state', 'in', ('in_process', 'paid')),
             ('ks_payment_done_notified', '=', False),
@@ -695,7 +1345,6 @@ class AccountPayment(models.Model):
                     'ks_memo_updated_datetime': p.write_date or fields.Datetime.now(),
                 })
 
-        # 2. Find payments in in_process/paid where memo was updated >= 1 minute ago
         payments = self.search([
             ('state', 'in', ('in_process', 'paid')),
             ('ks_payment_done_notified', '=', False),

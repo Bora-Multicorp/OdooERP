@@ -13,7 +13,9 @@
                         </h1>
                     </div>
                     <div class="alert alert-info" role="alert">
-                        <strong>Global Configuration:</strong> This configuration applies to all companies. Only one active configuration is allowed.
+                        <strong>Configuration Scope:</strong>
+                        Select the companies this configuration applies to, or leave <strong>Applicable Companies</strong> empty to apply globally to all companies.
+                        This configuration applies to <strong>Outbound Payments</strong> (<code>account.payment</code>, Payment Type = Send).
                     </div>
                     <group>
                         <group string="Approval Mode">
@@ -21,17 +23,21 @@
                         </group>
                         <group>
                             <field name="active" widget="boolean_toggle"/>
+                            <field name="company_ids"
+                                   widget="many2many_tags"
+                                   options="{'no_create': True}"
+                                   placeholder="Leave empty for all companies (global)"/>
                         </group>
                     </group>
                     <notebook>
-                        <page string="Approvers" name="approvers">
+                        <page string="Confirmation Approvers" name="confirm_approvers">
                             <group>
                                 <group string="Approver 1 Users">
                                     <field name="ks_approver_1_ids"
                                            widget="many2many_tags"
                                            options="{'no_create': True}"
                                            context="{'show_email': True}"
-                                           placeholder="Select users for Approval 1"/>
+                                           placeholder="Select users for Level 1"/>
                                 </group>
                                 <group string="Approver 2 Users"
                                        invisible="ks_approval_mode == 'single'">
@@ -39,16 +45,60 @@
                                            widget="many2many_tags"
                                            options="{'no_create': True}"
                                            context="{'show_email': True}"
-                                           placeholder="Select users for Approval 2"/>
+                                           placeholder="Select users for Level 2"/>
                                 </group>
                             </group>
                             <div class="alert alert-info" role="alert"
                                  invisible="ks_approval_mode != 'single'">
-                                <strong>Single Level Approval:</strong> All users in Approver 1 list will receive approval requests and to-do activities. Any one approver who approves will confirm the payment.
+                                <strong>Single Level Approval:</strong> Users can choose a specific Level 1 approver or <strong>All</strong> in the submission wizard. Once approved, the payment voucher is posted.
                             </div>
                             <div class="alert alert-info" role="alert"
                                  invisible="ks_approval_mode != 'two_way'">
-                                <strong>Two Level Approval:</strong> All configured Approvers 1 and Approvers 2 will receive approval requests and to-do activities. Any one approver who approves will confirm the payment.
+                                <strong>Two Level Approval:</strong> Users select a specific approver or <strong>All</strong> for Level 1 and Level 2 in the wizard. Level 1 must approve before Level 2 is notified; once Level 2 approves, the payment voucher is posted.
+                            </div>
+                        </page>
+                        <page string="Cancellation Approvers" name="cancel_approvers">
+                            <group>
+                                <group string="Approver 1 Users">
+                                    <field name="ks_cancel_approver_1_ids"
+                                           widget="many2many_tags"
+                                           options="{'no_create': True}"
+                                           context="{'show_email': True}"
+                                           placeholder="Select users for Level 1"/>
+                                </group>
+                                <group string="Approver 2 Users"
+                                       invisible="ks_approval_mode == 'single'">
+                                    <field name="ks_cancel_approver_2_ids"
+                                           widget="many2many_tags"
+                                           options="{'no_create': True}"
+                                           context="{'show_email': True}"
+                                           placeholder="Select users for Level 2"/>
+                                </group>
+                            </group>
+                            <div class="alert alert-info" role="alert">
+                                <strong>Cancellation Approval:</strong> Posted outbound payments require cancellation approval before being cancelled. Users select a specific approver or <strong>All</strong> per level in the wizard.
+                            </div>
+                        </page>
+                        <page string="Edit Approvers" name="edit_approvers">
+                            <group>
+                                <group string="Approver 1 Users">
+                                    <field name="ks_edit_approver_1_ids"
+                                           widget="many2many_tags"
+                                           options="{'no_create': True}"
+                                           context="{'show_email': True}"
+                                           placeholder="Select users for Level 1"/>
+                                </group>
+                                <group string="Approver 2 Users"
+                                       invisible="ks_approval_mode == 'single'">
+                                    <field name="ks_edit_approver_2_ids"
+                                           widget="many2many_tags"
+                                           options="{'no_create': True}"
+                                           context="{'show_email': True}"
+                                           placeholder="Select users for Level 2"/>
+                                </group>
+                            </group>
+                            <div class="alert alert-info" role="alert">
+                                <strong>Edit Approval:</strong> Posted outbound payments require edit approval before resetting to draft for editing. Once approved, the payment returns to Draft for editing and must be re-approved to post.
                             </div>
                         </page>
                     </notebook>
@@ -66,8 +116,13 @@
                 <field name="name"/>
                 <field name="active" widget="boolean_toggle"/>
                 <field name="ks_approval_mode"/>
+                <field name="company_ids" widget="many2many_tags" optional="show"/>
                 <field name="ks_approver_1_ids" widget="many2many_tags"/>
                 <field name="ks_approver_2_ids" widget="many2many_tags" optional="show"/>
+                <field name="ks_cancel_approver_1_ids" widget="many2many_tags" optional="hide"/>
+                <field name="ks_cancel_approver_2_ids" widget="many2many_tags" optional="hide"/>
+                <field name="ks_edit_approver_1_ids" widget="many2many_tags" optional="hide"/>
+                <field name="ks_edit_approver_2_ids" widget="many2many_tags" optional="hide"/>
             </list>
         </field>
     </record>
@@ -77,15 +132,15 @@
         <field name="name">Banking Authorised Approvers</field>
         <field name="res_model">banking.approval.config</field>
         <field name="view_mode">list,form</field>
-        <field name="groups_id" eval="[(4, ref('account.group_account_manager'))]"/>
+        <field name="context">{'active_test': False}</field>
+        <field name="groups_id" eval="[(4, ref('account.group_account_manager')), (4, ref('base.group_system'))]"/>
         <field name="help" type="html">
             <p class="o_view_nocontent_smiling_face">
-                Configure Banking Payment Authorised Approvers
+                Configure Banking Authorised Approvers
             </p>
             <p>
-                Set up approvers for payment approval requests in Accounting.
-                When a payment is submitted for approval, all configured approvers will receive the request and a to-do activity.
-                Once any one approver approves, the payment is confirmed and remaining activities are automatically cancelled.
+                Set up 1-level or 2-level approvers for Outbound Payments (Confirmation, Cancellation, and Edit requests).
+                When requesting approval, users can select a specific approver or All approvers for each configured level.
             </p>
         </field>
     </record>
@@ -96,5 +151,5 @@
               parent="account.menu_finance_configuration"
               action="action_banking_approval_config"
               sequence="50"
-              groups="account.group_account_manager"/>
+              groups="account.group_account_manager,base.group_system"/>
 </odoo>
