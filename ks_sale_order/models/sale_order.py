@@ -215,7 +215,41 @@ class SaleOrder(models.Model):
         return amount
 
     def action_add_cash_handling_charge(self):
-        """Add Cash Handling Charge line to sale order. Silently skips if already present."""
+        """Open wizard to configure and add Cash Handling Charge line to sale order."""
+        self.ensure_one()
+        if not self.company_id.ks_enable_shipping_cash_charges:
+            return
+
+        # Live check: silently skip if Cash Handling Charge line is already present
+        if any(self._is_cash_handling_product(line.product_id) or line.is_cash_handling_charge for line in self.order_line):
+            return
+
+        company = self.company_id
+        charge_type = company.ks_cash_handling_charge_type or 'percentage'
+        charge_value = company.ks_cash_handling_charge_value or company.ks_cash_handling_charge_pct or 0.0
+        charge_currency = company.ks_cash_handling_charge_currency_id or company.currency_id
+
+        view = self.env.ref('ks_sale_order.view_ks_sale_order_charge_wizard_form', raise_if_not_found=False)
+        action = {
+            'name': _('Add Cash Handling Charges'),
+            'type': 'ir.actions.act_window',
+            'res_model': 'ks.sale.order.charge.wizard',
+            'view_mode': 'form',
+            'target': 'new',
+            'context': {
+                'default_sale_order_id': self.id,
+                'default_charge_mode': 'cash_handling',
+                'default_cash_handling_charge_type': charge_type,
+                'default_cash_handling_charge_value': charge_value,
+                'default_cash_handling_charge_currency_id': charge_currency.id if charge_currency else False,
+            },
+        }
+        if view:
+            action['view_id'] = view.id
+        return action
+
+    def _ks_add_cash_handling_charge_line(self, charge_type=None, charge_value=None, charge_currency=None):
+        """Create Cash Handling Charge line on sale order using provided or company-default values."""
         self.ensure_one()
         if not self.company_id.ks_enable_shipping_cash_charges:
             return
@@ -239,17 +273,22 @@ class SaleOrder(models.Model):
             line.price_subtotal for line in self.order_line
             if not line.display_type and not self._is_cash_handling_product(line.product_id) and not self._is_transfer_charge_product(line.product_id)
         )
-        charge_type = self.company_id.ks_cash_handling_charge_type or 'percentage'
-        val = self.company_id.ks_cash_handling_charge_value or self.company_id.ks_cash_handling_charge_pct or 0.0
+        charge_type = charge_type or self.company_id.ks_cash_handling_charge_type or 'percentage'
+        val = (
+            charge_value
+            if charge_value is not None
+            else (self.company_id.ks_cash_handling_charge_value or self.company_id.ks_cash_handling_charge_pct or 0.0)
+        )
 
         so_currency = self.pricelist_id.currency_id or self.currency_id or self.company_id.currency_id
 
         if charge_type == 'fixed':
-            charge_currency = self.company_id.ks_cash_handling_charge_currency_id or self.company_id.currency_id
+            charge_currency = charge_currency or self.company_id.ks_cash_handling_charge_currency_id or self.company_id.currency_id
             currency_name = charge_currency.name if charge_currency else so_currency.name
             line_description = _("Cash Handling Charges (%(amount)g %(currency)s Flat)", amount=val, currency=currency_name)
             charge_amount = val
         else:
+            charge_currency = charge_currency or self.company_id.ks_cash_handling_charge_currency_id or self.company_id.currency_id
             charge_amount = base_amount * (val / 100.0)
             currency_name = so_currency.name if so_currency else ''
             line_description = _("Cash Handling Charges (%(pct)g%% - %(currency)s)", pct=val, currency=currency_name)
@@ -260,6 +299,9 @@ class SaleOrder(models.Model):
             'name': line_description,
             'product_uom_qty': 1.0,
             'price_unit': charge_amount,
+            'ks_cash_handling_charge_type': charge_type,
+            'ks_cash_handling_charge_value': val,
+            'ks_cash_handling_charge_currency_id': charge_currency.id if charge_currency else False,
         }
         if product.product_tmpl_id:
             line_vals['product_template_id'] = product.product_tmpl_id.id
@@ -270,10 +312,42 @@ class SaleOrder(models.Model):
         new_line._compute_amount()
         self.invalidate_recordset(['order_line', 'has_cash_handling_charge', 'has_transfer_charge'])
         self._compute_charge_line_presence()
-        return
+        return new_line
 
     def action_add_transfer_charge(self):
-        """Add Transfer Charge line to sale order. Silently skips if already present."""
+        """Open wizard to configure and add Transfer Charge line to sale order."""
+        self.ensure_one()
+        if not self.company_id.ks_enable_shipping_cash_charges:
+            return
+
+        # Live check: silently skip if Transfer Charge line is already present
+        if any(self._is_transfer_charge_product(line.product_id) or line.is_transfer_charge for line in self.order_line):
+            return
+
+        company = self.company_id
+        flat_amount = company.ks_transfer_charge_amount or 0.0
+        charge_currency = company.ks_transfer_charge_currency_id or company.currency_id
+
+        view = self.env.ref('ks_sale_order.view_ks_sale_order_charge_wizard_form', raise_if_not_found=False)
+        action = {
+            'name': _('Add Transfer Charges'),
+            'type': 'ir.actions.act_window',
+            'res_model': 'ks.sale.order.charge.wizard',
+            'view_mode': 'form',
+            'target': 'new',
+            'context': {
+                'default_sale_order_id': self.id,
+                'default_charge_mode': 'transfer',
+                'default_transfer_charge_amount': flat_amount,
+                'default_transfer_charge_currency_id': charge_currency.id if charge_currency else False,
+            },
+        }
+        if view:
+            action['view_id'] = view.id
+        return action
+
+    def _ks_add_transfer_charge_line(self, flat_amount=None, charge_currency=None):
+        """Create Transfer Charge line on sale order using provided or company-default values."""
         self.ensure_one()
         if not self.company_id.ks_enable_shipping_cash_charges:
             return
@@ -293,8 +367,8 @@ class SaleOrder(models.Model):
         if any(line.product_id == product for line in self.order_line):
             return
 
-        flat_amount = self.company_id.ks_transfer_charge_amount or 0.0
-        charge_currency = self.company_id.ks_transfer_charge_currency_id or self.company_id.currency_id
+        flat_amount = flat_amount if flat_amount is not None else (self.company_id.ks_transfer_charge_amount or 0.0)
+        charge_currency = charge_currency or self.company_id.ks_transfer_charge_currency_id or self.company_id.currency_id
         currency_name = charge_currency.name if charge_currency else (self.currency_id.name or '')
         line_description = _("Transfer Charges (%(amount)g %(currency)s Flat)", amount=flat_amount, currency=currency_name)
 
@@ -304,6 +378,8 @@ class SaleOrder(models.Model):
             'name': line_description,
             'product_uom_qty': 1.0,
             'price_unit': flat_amount,
+            'ks_transfer_charge_amount': flat_amount,
+            'ks_transfer_charge_currency_id': charge_currency.id if charge_currency else False,
         }
         if product.product_tmpl_id:
             line_vals['product_template_id'] = product.product_tmpl_id.id
@@ -314,7 +390,7 @@ class SaleOrder(models.Model):
         new_line._compute_amount()
         self.invalidate_recordset(['order_line', 'has_cash_handling_charge', 'has_transfer_charge'])
         self._compute_charge_line_presence()
-        return
+        return new_line
 
     @api.onchange('pricelist_id', 'currency_id', 'rate', 'is_exchange')
     def _onchange_pricelist_id_update_charges(self):
@@ -334,8 +410,8 @@ class SaleOrder(models.Model):
             for line in order.order_line:
                 # Transfer Charge line
                 if order._is_transfer_charge_product(line.product_id) or line.is_transfer_charge:
-                    flat_amount = order.company_id.ks_transfer_charge_amount or 0.0
-                    charge_currency = order.company_id.ks_transfer_charge_currency_id or order.company_id.currency_id
+                    flat_amount = line.ks_transfer_charge_amount or order.company_id.ks_transfer_charge_amount or 0.0
+                    charge_currency = line.ks_transfer_charge_currency_id or order.company_id.ks_transfer_charge_currency_id or order.company_id.currency_id
                     currency_name = charge_currency.name if charge_currency else (order.currency_id.name or '')
                     line_description = _("Transfer Charges (%(amount)g %(currency)s Flat)", amount=flat_amount, currency=currency_name)
 
@@ -351,11 +427,15 @@ class SaleOrder(models.Model):
                         l.price_subtotal for l in order.order_line
                         if not l.display_type and not order._is_cash_handling_product(l.product_id) and not order._is_transfer_charge_product(l.product_id) and l.id != line.id
                     )
-                    charge_type = order.company_id.ks_cash_handling_charge_type or 'percentage'
-                    val = order.company_id.ks_cash_handling_charge_value or order.company_id.ks_cash_handling_charge_pct or 0.0
+                    charge_type = line.ks_cash_handling_charge_type or order.company_id.ks_cash_handling_charge_type or 'percentage'
+                    val = (
+                        line.ks_cash_handling_charge_value
+                        if line.ks_cash_handling_charge_type
+                        else (order.company_id.ks_cash_handling_charge_value or order.company_id.ks_cash_handling_charge_pct or 0.0)
+                    )
 
                     if charge_type == 'fixed':
-                        charge_currency = order.company_id.ks_cash_handling_charge_currency_id or order.company_id.currency_id
+                        charge_currency = line.ks_cash_handling_charge_currency_id or order.company_id.ks_cash_handling_charge_currency_id or order.company_id.currency_id
                         currency_name = charge_currency.name if charge_currency else (order.currency_id.name or '')
                         line_description = _("Cash Handling Charges (%(amount)g %(currency)s Flat)", amount=val, currency=currency_name)
                         charge_amount = val
