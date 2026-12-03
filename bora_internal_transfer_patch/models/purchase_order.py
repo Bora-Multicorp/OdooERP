@@ -6,6 +6,11 @@ from odoo import models, api
 class PurchaseOrder(models.Model):
     _inherit = 'purchase.order'
 
+    def _prepare_sale_order_data(self, name, partner, company, direct_delivery_address):
+        """Ensure target company has a valid inter-company warehouse before SO creation."""
+        company._ks_ensure_intercompany_warehouse()
+        return super()._prepare_sale_order_data(name, partner, company, direct_delivery_address)
+
     def _requires_approval(self):
         """True if this PO must go through approval workflow.
         Bypasses approval workflow (returns False) for:
