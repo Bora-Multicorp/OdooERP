@@ -90,8 +90,9 @@ class PurchaseOrder(models.Model):
     def _get_tds_expected_calculation(self):
         self.ensure_one()
         company = self.company_id
-        # Resolve root company by traversing up the parent hierarchy
-        root_company = company
+        # Resolve root company by traversing up the parent hierarchy with sudo()
+        # so branch-only users can compute group TDS without res.company read AccessError
+        root_company = company.sudo()
         while root_company.parent_id:
             root_company = root_company.parent_id
 
