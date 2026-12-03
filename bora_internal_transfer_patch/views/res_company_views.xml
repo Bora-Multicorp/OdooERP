@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_company_inter_change_inherit_form_patch" model="ir.ui.view">
+        <field name="name">res.company.form.inherit.intercompany.warehouse.patch</field>
+        <field name="inherit_id" ref="sale_purchase_stock_inter_company_rules.view_company_inter_change_inherit_form"/>
+        <field name="model">res.company</field>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='intercompany_warehouse_id']" position="attributes">
+                <attribute name="invisible">not (intercompany_generate_sales_orders or intercompany_generate_purchase_orders)</attribute>
+            </xpath>
+        </field>
+    </record>
+</odoo>
