@@ -42,7 +42,7 @@ class PurchaseTDS(models.Model):
         # It is equivalent to: amount = self.base * self.tax_id.amount / 100
         taxes_res = tax_id.compute_all(
             base,
-            currency=tax_id.company_id.currency_id,
+            currency=tax_id.sudo().company_id.currency_id,
             quantity=1.0,
             product=False,
             partner=False,
