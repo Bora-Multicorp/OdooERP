@@ -11,6 +11,13 @@ class PurchaseOrder(models.Model):
         company._ks_ensure_intercompany_warehouse()
         return super()._prepare_sale_order_data(name, partner, company, direct_delivery_address)
 
+    def inter_company_create_sale_order(self, company):
+        """Allow inter-company SO creation to populate partner_ref on confirmed POs."""
+        return super(
+            PurchaseOrder,
+            self.with_context(ks_skip_po_edit_protection=True),
+        ).inter_company_create_sale_order(company)
+
     def _requires_approval(self):
         """True if this PO must go through approval workflow.
         Bypasses approval workflow (returns False) for:

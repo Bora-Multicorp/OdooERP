@@ -1783,7 +1783,9 @@ class PurchaseOrder(models.Model):
         ]
         _locked_states = ('purchase', 'pending_approval', 'cancel_pending', 'edit_pending')
 
-        if any(f in vals for f in _protected_fields):
+        if any(f in vals for f in _protected_fields) and not (
+            self.env.su or self.env.context.get('ks_skip_po_edit_protection')
+        ):
             for order in self:
                 if order.state not in _locked_states:
                     continue
