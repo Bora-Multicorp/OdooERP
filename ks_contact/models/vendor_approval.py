@@ -8,7 +8,11 @@ import datetime
 from dateutil.relativedelta import relativedelta
 from markupsafe import Markup
 from odoo import api, fields, models, _
+from odoo.addons.base.models.res_bank import sanitize_account_number
 from odoo.exceptions import ValidationError
+
+
+IFSC_NOT_FOUND_SUMMARY = "Bank and IFSC not found, Accounting number not added"
 
 
 class ContactKYCApproval(models.Model):
@@ -130,6 +134,127 @@ class ContactKYCApproval(models.Model):
         except Exception as e:
             _logger.warning("Could not auto-fix KYC attachments on startup: %s", e)
         return res
+
+    @api.model
+    def _find_matching_bank_by_ifsc(self, ifsc, overseas=False):
+        """Find a res.bank record whose ifsc_code (or swift_code for overseas) matches ``ifsc``."""
+        if not ifsc:
+            return self.env['res.bank'].browse()
+        code_upper = ifsc.strip().upper()
+        Bank = self.env['res.bank'].sudo()
+        candidates = Bank.search([('ifsc_code', '=ilike', code_upper)])
+        bank = candidates.filtered(
+            lambda b: (b.ifsc_code or '').strip().upper() == code_upper
+        )[:1]
+        if not bank and overseas:
+            swift_candidates = Bank.search([('swift_code', '=ilike', code_upper)])
+            bank = swift_candidates.filtered(
+                lambda b: (b.swift_code or '').strip().upper() == code_upper
+            )[:1]
+        return bank
+
+    @api.model
+    def _schedule_ifsc_not_found_activities(self, partner, bank_name, acc_number, ifsc):
+        """Notify all Global Banking Approval users with a To-Do activity on res.partner."""
+        if not partner:
+            return
+        approvers = self.env['res.partner.bank'].sudo().new({
+            'partner_id': partner.id,
+        })._get_global_banking_approvers()
+        if not approvers:
+            return
+        todo_type = self.env.ref('mail.mail_activity_data_todo', raise_if_not_found=False)
+        today = fields.Date.context_today(self)
+        note = _(
+            "Bank details from KYC survey could not be added because Bank/IFSC was not found.\n"
+            "Bank Name: %s\nAccount Number: %s\nIFSC Code: %s"
+        ) % (bank_name or '-', acc_number or '-', ifsc or '-')
+        partner_sudo = partner.sudo()
+        for user in approvers:
+            existing = partner_sudo.activity_ids.filtered(
+                lambda a, u=user: a.user_id == u
+                and a.summary == IFSC_NOT_FOUND_SUMMARY
+                and (not ifsc or ifsc in (a.note or ''))
+                and (not todo_type or a.activity_type_id == todo_type)
+            )
+            if not existing:
+                partner_sudo.activity_schedule(
+                    act_type_xmlid='mail.mail_activity_data_todo',
+                    summary=IFSC_NOT_FOUND_SUMMARY,
+                    note=note,
+                    user_id=user.id,
+                    date_deadline=today,
+                )
+
+    def _sync_bank_details_to_partner(self, overseas=None):
+        """Populate res.partner.bank from KYC bank lines and log cheque docs in partner chatter."""
+        PartnerBank = self.env['res.partner.bank'].sudo().with_context(active_test=False)
+        for kyc_record in self:
+            partner = kyc_record.partner_id.sudo()
+            if not partner:
+                continue
+            is_overseas = bool(kyc_record.is_overseas) if overseas is None else bool(overseas)
+
+            for bank_line in kyc_record.bank_detail:
+                bank_name = (bank_line.bank_name or '').strip()
+                acc_number = (bank_line.account_no or '').strip()
+                ifsc = (bank_line.ifsc_code or '').strip()
+
+                # Always attach cheque document(s) to res.partner chatter log note,
+                # even when bank/IFSC is not found.
+                cheque_attachments = [
+                    (att.name or 'cheque', att.raw)
+                    for att in bank_line.bank_cheque_attachments.sudo()
+                    if att.raw
+                ]
+                if not bank_name and not acc_number and not ifsc and not cheque_attachments:
+                    continue
+
+                if cheque_attachments:
+                    partner.message_post(
+                        body=_("cheque doc (Bank: %s, Account Number: %s, IFSC Code: %s)") % (
+                            bank_name or '-',
+                            acc_number or '-',
+                            ifsc or '-',
+                        ),
+                        message_type='comment',
+                        subtype_xmlid='mail.mt_note',
+                        attachments=cheque_attachments,
+                    )
+
+                bank = self._find_matching_bank_by_ifsc(ifsc, overseas=is_overseas)
+                if not bank or not acc_number:
+                    self._schedule_ifsc_not_found_activities(partner, bank_name, acc_number, ifsc)
+                    continue
+
+                sanitized = sanitize_account_number(acc_number)
+                domain = [('partner_id', '=', partner.id)]
+                if sanitized:
+                    domain.append(('sanitized_acc_number', '=', sanitized))
+                else:
+                    domain.append(('acc_number', '=', acc_number))
+                existing_bank = PartnerBank.search(domain, limit=1)
+
+                if existing_bank:
+                    update_vals = {}
+                    if not existing_bank.active:
+                        update_vals['active'] = True
+                        update_vals['allow_out_payment'] = False
+                    if existing_bank.bank_id != bank:
+                        update_vals['bank_id'] = bank.id
+                    if existing_bank.acc_number != acc_number:
+                        update_vals['acc_number'] = acc_number
+                    if update_vals:
+                        existing_bank.write(update_vals)
+                        if 'bank_id' not in update_vals and 'acc_number' not in update_vals and not existing_bank.allow_out_payment:
+                            existing_bank._schedule_bank_verification_activities()
+                else:
+                    PartnerBank.create({
+                        'partner_id': partner.id,
+                        'bank_id': bank.id,
+                        'acc_number': acc_number,
+                        'allow_out_payment': False,
+                    })
 
 
     # -------------------------------------------------------------------------
@@ -919,6 +1044,7 @@ class ContactKYCApproval(models.Model):
 
         payload = self.rekyc_pending_payload or {}
         self.write(self._rekyc_payload_to_write_vals(payload))
+        self.sudo()._sync_bank_details_to_partner(overseas=bool(self.is_overseas))
 
         # When Re-KYC is approved, set deadline to exactly 1 year from current date
         deadline_date = fields.Date.context_today(self) + relativedelta(years=1)

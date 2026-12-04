@@ -84,7 +84,9 @@ class TestKycBankSync(TransactionCase):
             'country_id': cls.country_in.id,
         })
 
-    def _submit_vendor_kyc_survey_with_banks(self, bank_rows):
+    def _submit_vendor_kyc_survey_with_banks(
+        self, bank_rows, submit_email=None, input_email=None, as_public=False
+    ):
         survey = self.env.ref('ks_contact.vendor_kyc_form_survey')
         q_email = self.env.ref('ks_contact.email_kyc_survey')
         q_bank = self.env.ref('ks_contact.matrix_bank_address_kyc_survey')
@@ -94,9 +96,12 @@ class TestKycBankSync(TransactionCase):
         col_cheque = self.env.ref('ks_contact.matrix_bank_address_kyc_survey_col5')
         rows = q_bank.matrix_row_ids.sorted('sequence')
 
+        form_email = submit_email if submit_email is not None else self.vendor.email
+        header_email = input_email if input_email is not None else form_email
+
         user_input = self.env['survey.user_input'].create({
             'survey_id': survey.id,
-            'email': self.vendor.email,
+            'email': header_email,
             'state': 'in_progress',
         })
         Line = self.env['survey.user_input.line']
@@ -105,7 +110,7 @@ class TestKycBankSync(TransactionCase):
             'question_id': q_email.id,
             'survey_id': survey.id,
             'answer_type': 'char_box',
-            'value_char_box': self.vendor.email,
+            'value_char_box': form_email,
             'skipped': False,
         })
         cheque_b64 = base64.b64encode(b'fake-cheque-bytes')
@@ -136,7 +141,11 @@ class TestKycBankSync(TransactionCase):
                     'skipped': False,
                 })
 
-        user_input.sudo()._mark_done()
+        if as_public:
+            public_user = self.env.ref('base.public_user')
+            user_input.with_user(public_user).sudo()._mark_done()
+        else:
+            user_input.sudo()._mark_done()
         return user_input
 
     def test_01_kyc_survey_populates_matching_and_not_found_ifsc(self):
@@ -281,3 +290,71 @@ class TestKycBankSync(TransactionCase):
         admin_bank_node = admin_doc.xpath("//field[@name='bank_id']")[0]
         admin_opts = ast.literal_eval(admin_bank_node.get('options') or '{}')
         self.assertFalse(admin_opts.get('no_create'))
+
+    def test_04_resubmission_when_already_kyc_and_header_email_differs(self):
+        """Re-submitting survey when is_kyc=True or logged-in email differs still links partner & bank."""
+        # Existing KYC & existing trusted bank account on vendor
+        existing_hdfc = self.env['res.partner.bank'].with_context(ks_approve_bank_trust=True).create({
+            'partner_id': self.vendor.id,
+            'bank_id': self.bank_hdfc.id,
+            'acc_number': '50200065455965',
+            'allow_out_payment': True,
+        })
+        self.env['res.partner.kyc.approval'].create({
+            'partner_id': self.vendor.id,
+            'email': self.vendor.email,
+            'bank_detail': [(0, 0, {
+                'bank_name': 'HDFC Bank',
+                'account_no': '50200065455965',
+                'ifsc_code': 'HDFC0000039',
+            })],
+        })
+        self.vendor.write({'is_kyc': True})
+
+        # Simulate logged-in admin email in survey header while vendor email is submitted in form
+        user_input = self._submit_vendor_kyc_survey_with_banks(
+            [{
+                'bank_name': 'yes bank',
+                'acc': '003326900001170',
+                'ifsc': 'yESB0000033',
+                'cheque': 'rekyc_yes_cheque.png',
+            }],
+            submit_email=self.vendor.email,
+            input_email=self.admin_user.email,
+            as_public=True,
+        )
+
+        self.assertFalse(user_input.kyc_error_message)
+        self.assertEqual(user_input.partner_id, self.vendor)
+        new_bank = self.vendor.bank_ids.filtered(lambda b: b.acc_number == '003326900001170')
+        self.assertEqual(len(new_bank), 1)
+        self.assertEqual(new_bank.bank_id, self.bank_yes)
+        self.assertFalse(new_bank.allow_out_payment)
+        # Existing trusted bank account remains intact
+        self.assertTrue(existing_hdfc.exists())
+        self.assertTrue(existing_hdfc.allow_out_payment)
+
+    def test_05_email_match_fallback_when_is_vendor_unchecked(self):
+        """Survey still links contact and adds bank even if is_vendor is not ticked on res.partner."""
+        plain_contact = self.env['res.partner'].create({
+            'name': 'Non Vendor Flagged Contact',
+            'is_company': True,
+            'is_vendor': False,
+            'email': 'plain_contact_bank@example.com',
+            'country_id': self.country_in.id,
+        })
+        user_input = self._submit_vendor_kyc_survey_with_banks(
+            [{
+                'bank_name': 'yes bank',
+                'acc': '777788889999',
+                'ifsc': 'YESB0000033',
+                'cheque': 'plain_cheque.png',
+            }],
+            submit_email=plain_contact.email,
+            as_public=True,
+        )
+        self.assertFalse(user_input.kyc_error_message)
+        self.assertEqual(user_input.partner_id, plain_contact)
+        self.assertEqual(len(plain_contact.bank_ids), 1)
+        self.assertEqual(plain_contact.bank_ids.bank_id, self.bank_yes)
+        self.assertEqual(plain_contact.bank_ids.acc_number, '777788889999')
