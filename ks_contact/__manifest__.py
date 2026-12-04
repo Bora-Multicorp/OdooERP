@@ -37,10 +37,12 @@
         'views/vendor_approval_views.xml',
         'views/survey_templates.xml',
         'views/contacts_field_changes.xml',
+        'views/res_partner_bank_views.xml',
     ],
     'assets': {
         'web.assets_backend': [
             'ks_contact/static/src/css/kyc_form.css',
+            'ks_contact/static/src/js/partner_bank_popup.js',
         ],
         'survey.survey_assets': [
             'ks_contact/static/src/js/survey_file_prefill.js',

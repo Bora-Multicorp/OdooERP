@@ -113,6 +113,71 @@ class AccountPayment(models.Model):
         compute='_compute_ks_approval_stage_flags',
     )
 
+    partner_bank_id = fields.Many2one(
+        'res.partner.bank',
+        string="Recipient Bank Account",
+        readonly=False,
+        store=True,
+        tracking=True,
+        compute='_compute_partner_bank_id',
+        domain="[('id', 'in', available_partner_bank_ids)]",
+        check_company=False,
+        ondelete='restrict',
+    )
+
+    def _register_hook(self):
+        res = super()._register_hook()
+        try:
+            if 'company_ids' in self.env['res.partner']._fields:
+                rule = self.env.ref('base.res_partner_bank_rule', raise_if_not_found=False)
+                if rule and 'partner_id.company_ids' not in (rule.domain_force or ''):
+                    rule.sudo().write({
+                        'domain_force': (
+                            "['|', '|', ('company_id', 'parent_of', company_ids), "
+                            "('company_id', '=', False), "
+                            "('partner_id.company_ids', 'in', company_ids)]"
+                        ),
+                    })
+        except Exception as e:
+            _logger.warning("Could not update res_partner_bank_rule: %s", e)
+        return res
+
+    @api.depends(
+        'partner_id',
+        'partner_id.bank_ids.allow_out_payment',
+        'partner_id.bank_ids.company_id',
+        'company_id',
+        'payment_type',
+        'journal_id.bank_account_id',
+    )
+    def _compute_available_partner_bank_ids(self):
+        for pay in self:
+            if pay.payment_type == 'inbound':
+                pay.available_partner_bank_ids = pay.journal_id.bank_account_id
+            else:
+                partner = pay.partner_id
+                if not partner:
+                    pay.available_partner_bank_ids = self.env['res.partner.bank']
+                    continue
+                partner_company_ids = set()
+                if 'company_ids' in partner._fields:
+                    partner_company_ids |= set(partner.company_ids.ids)
+                    if partner.commercial_partner_id:
+                        partner_company_ids |= set(partner.commercial_partner_id.company_ids.ids)
+                allowed_company_ids = partner_company_ids | {False, pay.company_id.id}
+                pay.available_partner_bank_ids = partner.bank_ids.sudo().filtered(
+                    lambda x: x.allow_out_payment and x.company_id.id in allowed_company_ids
+                )._origin
+
+    @api.depends('available_partner_bank_ids', 'journal_id')
+    def _compute_partner_bank_id(self):
+        ''' The default partner_bank_id will be the first available trusted bank on the partner. '''
+        for pay in self:
+            if pay.state != 'draft' and pay.partner_bank_id:
+                continue
+            if pay.partner_bank_id not in pay.available_partner_bank_ids:
+                pay.partner_bank_id = pay.available_partner_bank_ids[:1]._origin
+
     @api.constrains('state', 'move_id')
     def _check_move_id(self):
         for payment in self:

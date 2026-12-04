@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 import logging
-from odoo import models,fields, _
+from odoo import models, fields, _
 from odoo.exceptions import UserError
+from odoo.addons.base.models.res_bank import sanitize_account_number
 
 _logger = logging.getLogger(__name__)
+
+IFSC_NOT_FOUND_SUMMARY = "Bank and IFSC not found, Accounting number not added"
 
 
 class SurveyUserInput(models.Model):
@@ -249,6 +252,8 @@ class SurveyUserInput(models.Model):
                 'rejection_reason': False,
                 'is_rejected': False,
             })
+
+            self._sync_kyc_bank_details_to_partner(partner, kyc_record, overseas=overseas)
             _logger.info("KYC record %s saved OK for partner %s", kyc_record.id, partner.id)
 
         except Exception as e:
@@ -257,6 +262,113 @@ class SurveyUserInput(models.Model):
                 f"Your KYC form was received but could not be saved due to a technical error: {e}. "
                 f"Please contact your point of contact at Bora Multicorp with this message."
             )
+
+    def _find_matching_bank_by_ifsc(self, ifsc, overseas=False):
+        """Find a res.bank record whose ifsc_code (or swift_code for overseas) matches ``ifsc``."""
+        if not ifsc:
+            return self.env['res.bank'].browse()
+        code_upper = ifsc.strip().upper()
+        Bank = self.env['res.bank'].sudo()
+        candidates = Bank.search([('ifsc_code', '=ilike', ifsc)])
+        bank = candidates.filtered(
+            lambda b: (b.ifsc_code or '').strip().upper() == code_upper
+        )[:1]
+        if not bank and overseas:
+            swift_candidates = Bank.search([('swift_code', '=ilike', ifsc)])
+            bank = swift_candidates.filtered(
+                lambda b: (b.swift_code or '').strip().upper() == code_upper
+            )[:1]
+        return bank
+
+    def _schedule_ifsc_not_found_activities(self, partner, bank_name, acc_number, ifsc):
+        """Notify all Global Banking Approval users with a To-Do activity on res.partner."""
+        approvers = self.env['res.partner.bank'].sudo().new({
+            'partner_id': partner.id,
+        })._get_global_banking_approvers()
+        if not approvers:
+            return
+        todo_type = self.env.ref('mail.mail_activity_data_todo', raise_if_not_found=False)
+        today = fields.Date.context_today(self)
+        note = _(
+            "Bank details from KYC survey could not be added because Bank/IFSC was not found.\n"
+            "Bank Name: %s\nAccount Number: %s\nIFSC Code: %s"
+        ) % (bank_name or '-', acc_number or '-', ifsc or '-')
+        partner_sudo = partner.sudo()
+        for user in approvers:
+            existing = partner_sudo.activity_ids.filtered(
+                lambda a, u=user: a.user_id == u
+                and a.summary == IFSC_NOT_FOUND_SUMMARY
+                and (not ifsc or ifsc in (a.note or ''))
+                and (not todo_type or a.activity_type_id == todo_type)
+            )
+            if not existing:
+                partner_sudo.activity_schedule(
+                    act_type_xmlid='mail.mail_activity_data_todo',
+                    summary=IFSC_NOT_FOUND_SUMMARY,
+                    note=note,
+                    user_id=user.id,
+                    date_deadline=today,
+                )
+
+    def _sync_kyc_bank_details_to_partner(self, partner, kyc_record, overseas=False):
+        """Populate res.partner.bank from KYC bank lines and log cheque docs in partner chatter."""
+        PartnerBank = self.env['res.partner.bank'].sudo().with_context(active_test=False)
+
+        for bank_line in kyc_record.bank_detail:
+            bank_name = (bank_line.bank_name or '').strip()
+            acc_number = (bank_line.account_no or '').strip()
+            ifsc = (bank_line.ifsc_code or '').strip()
+
+            # Always attach cheque document(s) to res.partner chatter log note,
+            # even when bank/IFSC is not found.
+            cheque_attachments = [
+                (att.name or 'cheque', att.raw)
+                for att in bank_line.bank_cheque_attachments.sudo()
+                if att.raw
+            ]
+            if cheque_attachments:
+                partner.sudo().message_post(
+                    body=_("cheque doc (Bank: %s, Account Number: %s, IFSC Code: %s)") % (
+                        bank_name or '-',
+                        acc_number or '-',
+                        ifsc or '-',
+                    ),
+                    message_type='comment',
+                    subtype_xmlid='mail.mt_note',
+                    attachments=cheque_attachments,
+                )
+
+            bank = self._find_matching_bank_by_ifsc(ifsc, overseas=overseas)
+            if not bank or not acc_number:
+                self._schedule_ifsc_not_found_activities(partner, bank_name, acc_number, ifsc)
+                continue
+
+            sanitized = sanitize_account_number(acc_number)
+            existing_bank = PartnerBank.search([
+                ('partner_id', '=', partner.id),
+                ('sanitized_acc_number', '=', sanitized),
+            ], limit=1)
+
+            if existing_bank:
+                update_vals = {}
+                if not existing_bank.active:
+                    update_vals['active'] = True
+                    update_vals['allow_out_payment'] = False
+                if existing_bank.bank_id != bank:
+                    update_vals['bank_id'] = bank.id
+                if existing_bank.acc_number != acc_number:
+                    update_vals['acc_number'] = acc_number
+                if update_vals:
+                    existing_bank.write(update_vals)
+                    if 'bank_id' not in update_vals and 'acc_number' not in update_vals and not existing_bank.allow_out_payment:
+                        existing_bank._schedule_bank_verification_activities()
+            else:
+                PartnerBank.create({
+                    'partner_id': partner.id,
+                    'bank_id': bank.id,
+                    'acc_number': acc_number,
+                    'allow_out_payment': False,
+                })
 
     # -------------------------------------------------------------------------
     # _mark_done override
