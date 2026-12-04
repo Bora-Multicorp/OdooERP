@@ -128,10 +128,10 @@
                 <attribute name="readonly">state in ('pending_approval', 'edit_pending', 'cancel_pending', 'canceled', 'rejected')</attribute>
             </xpath>
 
-            <xpath expr="//field[@name='partner_bank_id' and @string='Customer Bank Account']" position="attributes">
+            <xpath expr="//group[@name='group2']/field[@name='partner_bank_id'][1]" position="attributes">
                 <attribute name="domain">[('id', 'in', available_partner_bank_ids), ('allow_out_payment', '=', True)]</attribute>
             </xpath>
-            <xpath expr="//field[@name='partner_bank_id' and @string='Vendor Bank Account']" position="attributes">
+            <xpath expr="//group[@name='group2']/field[@name='partner_bank_id'][2]" position="attributes">
                 <attribute name="domain">[('id', 'in', available_partner_bank_ids), ('allow_out_payment', '=', True)]</attribute>
             </xpath>
 
