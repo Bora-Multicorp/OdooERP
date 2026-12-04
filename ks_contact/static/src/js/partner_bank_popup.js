@@ -14,10 +14,10 @@ patch(X2ManyFieldDialog.prototype, {
     },
 
     async save({ saveAndNew }) {
-        if (
-            this.record.resModel === "res.partner.bank" &&
-            (this.record.isNew || this.record.dirty)
-        ) {
+        const changes = this.record._changes || {};
+        const bankDetailsChanged =
+            this.record.isNew || "acc_number" in changes || "bank_id" in changes;
+        if (this.record.resModel === "res.partner.bank" && bankDetailsChanged) {
             const isValid = await this.record.checkValidity({ displayNotification: true });
             if (!isValid) {
                 return false;

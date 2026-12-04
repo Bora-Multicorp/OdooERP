@@ -183,35 +183,69 @@ class TestKycBankSync(TransactionCase):
             )
             self.assertEqual(partner_acts.mapped('user_id'), self.approver1 | self.approver2)
 
-    def test_02_edit_bank_or_acc_number_resets_allow_out_payment_and_notifies(self):
-        partner_bank = self.env['res.partner.bank'].with_user(self.approver1).create({
+    def test_02_trust_approval_and_edit_reset_workflow(self):
+        partner_bank = self.env['res.partner.bank'].with_user(self.end_user).create({
             'partner_id': self.vendor.id,
             'bank_id': self.bank_yes.id,
             'acc_number': '123456789012',
             'allow_out_payment': False,
         })
         self.assertFalse(partner_bank.allow_out_payment)
+        self.assertEqual(partner_bank.ks_trust_state, 'draft')
 
-        # Non-validate user cannot set allow_out_payment=True
-        with self.assertRaises(UserError):
-            partner_bank.with_user(self.end_user).write({'allow_out_payment': True})
+        # Ticking Send Money (allow_out_payment=True) sends approval request
+        # while keeping allow_out_payment False until an approver approves.
+        partner_bank.with_user(self.end_user).write({'allow_out_payment': True})
+        self.assertFalse(partner_bank.allow_out_payment)
+        self.assertEqual(partner_bank.ks_trust_state, 'pending')
+        self.assertEqual(partner_bank.ks_trust_requested_by, self.end_user)
 
-        # Approver marks allow_out_payment=True
-        partner_bank.with_user(self.approver1).write({'allow_out_payment': True})
-        self.assertTrue(partner_bank.allow_out_payment)
+        if 'banking.approval.config' in self.env:
+            trust_acts = partner_bank.activity_ids.filtered(
+                lambda a: a.summary == 'Bank Account Trust Approval'
+            )
+            self.assertEqual(trust_acts.mapped('user_id'), self.approver1 | self.approver2)
 
-        # End user edits bank_id -> allow_out_payment resets to False + To-Do triggered
+            # Non-approver cannot approve
+            with self.assertRaises(UserError):
+                partner_bank.with_user(self.end_user).action_approve_bank_trust()
+
+            # Any ONE Global Banking Approver clicking Approve marks it Trusted
+            self.assertTrue(partner_bank.with_user(self.approver2).ks_can_approve_trust)
+            partner_bank.with_user(self.approver2).action_approve_bank_trust()
+            self.assertTrue(partner_bank.allow_out_payment)
+            self.assertEqual(partner_bank.ks_trust_state, 'approved')
+            self.assertEqual(partner_bank.ks_trust_approved_by, self.approver2)
+            self.assertFalse(partner_bank.activity_ids.filtered(
+                lambda a: a.summary in ('Bank Account Details', 'Bank Account Trust Approval')
+            ))
+        else:
+            partner_bank.with_user(self.approver1).action_approve_bank_trust()
+            self.assertTrue(partner_bank.allow_out_payment)
+            self.assertEqual(partner_bank.ks_trust_state, 'approved')
+
+        # End user edits bank_id -> resets to Untrusted (draft) + To-Do triggered
         partner_bank.with_user(self.end_user).write({'bank_id': self.bank_hdfc.id})
         self.assertFalse(partner_bank.allow_out_payment)
+        self.assertEqual(partner_bank.ks_trust_state, 'draft')
         if 'banking.approval.config' in self.env:
             acts = partner_bank.activity_ids.filtered(lambda a: a.summary == 'Bank Account Details')
             self.assertEqual(acts.mapped('user_id'), self.approver1 | self.approver2)
 
-        # Approver re-trusts, then end user edits acc_number -> resets to False + To-Do triggered
-        partner_bank.with_user(self.approver2).write({'allow_out_payment': True})
+        # Request trust again and reject -> stays Untrusted, state rejected
+        partner_bank.with_user(self.end_user).write({'allow_out_payment': True})
+        self.assertEqual(partner_bank.ks_trust_state, 'pending')
+        partner_bank.with_user(self.approver1).action_reject_bank_trust()
+        self.assertFalse(partner_bank.allow_out_payment)
+        self.assertEqual(partner_bank.ks_trust_state, 'rejected')
+
+        # Re-request trust, approve, then edit acc_number -> resets to Untrusted (draft)
+        partner_bank.with_user(self.end_user).write({'allow_out_payment': True})
+        partner_bank.with_user(self.approver1).action_approve_bank_trust()
         self.assertTrue(partner_bank.allow_out_payment)
         partner_bank.with_user(self.end_user).write({'acc_number': '555666777888'})
         self.assertFalse(partner_bank.allow_out_payment)
+        self.assertEqual(partner_bank.ks_trust_state, 'draft')
         if 'banking.approval.config' in self.env:
             acts = partner_bank.activity_ids.filtered(lambda a: a.summary == 'Bank Account Details')
             self.assertEqual(acts.mapped('user_id'), self.approver1 | self.approver2)

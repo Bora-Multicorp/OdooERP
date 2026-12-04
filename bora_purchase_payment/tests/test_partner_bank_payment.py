@@ -44,7 +44,9 @@ class TestPartnerBankPayment(TransactionCase):
         if 'company_ids' in cls.vendor._fields:
             cls.vendor.write({'company_ids': [(6, 0, [cls.company_1.id, cls.company_2.id])]})
 
-        cls.trusted_bank = cls.env['res.partner.bank'].with_user(cls.user).create({
+        cls.trusted_bank = cls.env['res.partner.bank'].with_user(cls.user).with_context(
+            ks_approve_bank_trust=True
+        ).create({
             'partner_id': cls.vendor.id,
             'bank_id': cls.bank_a.id,
             'acc_number': '111222333444',
