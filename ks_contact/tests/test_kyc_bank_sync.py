@@ -1,0 +1,249 @@
+# -*- coding: utf-8 -*-
+import ast
+import base64
+from lxml import etree
+
+from odoo.exceptions import AccessError, UserError
+from odoo.tests.common import TransactionCase, tagged
+
+
+@tagged('post_install', '-at_install')
+class TestKycBankSync(TransactionCase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.company = cls.env.company
+        cls.country_in = cls.env.ref('base.in')
+
+        cls.acc_user_group = cls.env.ref('account.group_account_invoice')
+        cls.partner_mgr_group = cls.env.ref('base.group_partner_manager')
+        cls.validate_bank_group = cls.env.ref('account.group_validate_bank_account')
+        cls.system_group = cls.env.ref('base.group_system')
+
+        cls.approver1 = cls.env['res.users'].create({
+            'name': 'Global Bank Approver 1',
+            'login': 'gb_approver_1',
+            'email': 'gb_approver_1@example.com',
+            'company_id': cls.company.id,
+            'company_ids': [(4, cls.company.id)],
+            'groups_id': [(6, 0, [cls.acc_user_group.id, cls.validate_bank_group.id])],
+        })
+        cls.approver2 = cls.env['res.users'].create({
+            'name': 'Global Bank Approver 2',
+            'login': 'gb_approver_2',
+            'email': 'gb_approver_2@example.com',
+            'company_id': cls.company.id,
+            'company_ids': [(4, cls.company.id)],
+            'groups_id': [(6, 0, [cls.acc_user_group.id, cls.validate_bank_group.id])],
+        })
+        cls.end_user = cls.env['res.users'].create({
+            'name': 'Regular End User',
+            'login': 'reg_end_user',
+            'email': 'reg_end_user@example.com',
+            'company_id': cls.company.id,
+            'company_ids': [(4, cls.company.id)],
+            'groups_id': [(6, 0, [cls.acc_user_group.id, cls.partner_mgr_group.id])],
+        })
+        cls.admin_user = cls.env['res.users'].create({
+            'name': 'Admin Profile User',
+            'login': 'admin_profile_user',
+            'email': 'admin_profile_user@example.com',
+            'company_id': cls.company.id,
+            'company_ids': [(4, cls.company.id)],
+            'groups_id': [(6, 0, [cls.acc_user_group.id, cls.partner_mgr_group.id, cls.system_group.id])],
+        })
+
+        if 'banking.approval.config' in cls.env:
+            cls.env['banking.approval.config'].search([('active', '=', True)]).write({'active': False})
+            cls.config = cls.env['banking.approval.config'].create({
+                'name': 'Global Banking Approval Configuration',
+                'ks_approval_mode': 'single',
+                'ks_approver_1_ids': [(6, 0, [cls.approver1.id, cls.approver2.id])],
+                'ks_cancel_approver_1_ids': [(6, 0, [cls.approver1.id])],
+                'ks_edit_approver_1_ids': [(6, 0, [cls.approver2.id])],
+            })
+
+        cls.bank_yes = cls.env['res.bank'].create({
+            'name': 'YES Bank',
+            'bic': 'YESB0000033',
+            'ifsc_code': 'YESB0000033',
+        })
+        cls.bank_hdfc = cls.env['res.bank'].create({
+            'name': 'HDFC Bank',
+            'bic': 'HDFC0000039',
+            'ifsc_code': 'HDFC0000039',
+        })
+
+        cls.vendor = cls.env['res.partner'].create({
+            'name': 'Bora Test Vendor',
+            'is_company': True,
+            'is_vendor': True,
+            'vendor_type': 'regular',
+            'email': 'vendor_bank_sync@example.com',
+            'country_id': cls.country_in.id,
+        })
+
+    def _submit_vendor_kyc_survey_with_banks(self, bank_rows):
+        survey = self.env.ref('ks_contact.vendor_kyc_form_survey')
+        q_email = self.env.ref('ks_contact.email_kyc_survey')
+        q_bank = self.env.ref('ks_contact.matrix_bank_address_kyc_survey')
+        col_name = self.env.ref('ks_contact.matrix_bank_address_kyc_survey_col1')
+        col_acc = self.env.ref('ks_contact.matrix_bank_address_kyc_survey_col2')
+        col_ifsc = self.env.ref('ks_contact.matrix_bank_address_kyc_survey_col3')
+        col_cheque = self.env.ref('ks_contact.matrix_bank_address_kyc_survey_col5')
+        rows = q_bank.matrix_row_ids.sorted('sequence')
+
+        user_input = self.env['survey.user_input'].create({
+            'survey_id': survey.id,
+            'email': self.vendor.email,
+            'state': 'in_progress',
+        })
+        Line = self.env['survey.user_input.line']
+        Line.create({
+            'user_input_id': user_input.id,
+            'question_id': q_email.id,
+            'survey_id': survey.id,
+            'answer_type': 'char_box',
+            'value_char_box': self.vendor.email,
+            'skipped': False,
+        })
+        cheque_b64 = base64.b64encode(b'fake-cheque-bytes')
+        for idx, b in enumerate(bank_rows):
+            row = rows[idx]
+            for col, val in ((col_name, b['bank_name']), (col_acc, b['acc']), (col_ifsc, b['ifsc'])):
+                Line.create({
+                    'user_input_id': user_input.id,
+                    'question_id': q_bank.id,
+                    'survey_id': survey.id,
+                    'answer_type': 'char_box',
+                    'value_char_box': val,
+                    'value_text_box': val,
+                    'suggested_answer_id': col.id,
+                    'matrix_row_id': row.id,
+                    'skipped': False,
+                })
+            if b.get('cheque'):
+                Line.create({
+                    'user_input_id': user_input.id,
+                    'question_id': q_bank.id,
+                    'survey_id': survey.id,
+                    'answer_type': 'ans_sh_file',
+                    'value_ans_sh_file': cheque_b64,
+                    'value_ans_sh_file_fname': b['cheque'],
+                    'suggested_answer_id': col_cheque.id,
+                    'matrix_row_id': row.id,
+                    'skipped': False,
+                })
+
+        user_input.sudo()._mark_done()
+        return user_input
+
+    def test_01_kyc_survey_populates_matching_and_not_found_ifsc(self):
+        self._submit_vendor_kyc_survey_with_banks([
+            {
+                'bank_name': 'yes bank',
+                'acc': '003326900001170',
+                'ifsc': 'yESB0000033',
+                'cheque': 'yes_cheque.png',
+            },
+            {
+                'bank_name': 'Unknown Bank',
+                'acc': '999900001111',
+                'ifsc': 'NOPE0009999',
+                'cheque': 'unknown_cheque.png',
+            },
+        ])
+
+        # Matched bank account created with allow_out_payment=False
+        self.assertEqual(len(self.vendor.bank_ids), 1)
+        partner_bank = self.vendor.bank_ids[0]
+        self.assertEqual(partner_bank.bank_id, self.bank_yes)
+        self.assertEqual(partner_bank.acc_number, '003326900001170')
+        self.assertFalse(partner_bank.allow_out_payment)
+
+        # Both cheque attachments posted in res.partner chatter log notes
+        att_names = self.vendor.message_ids.mapped('attachment_ids.name')
+        self.assertIn('yes_cheque.png', att_names)
+        self.assertIn('unknown_cheque.png', att_names)
+
+        if 'banking.approval.config' in self.env:
+            todo_type = self.env.ref('mail.mail_activity_data_todo')
+            # Activity on res.partner.bank for all global banking approvers
+            bank_acts = partner_bank.activity_ids.filtered(
+                lambda a: a.activity_type_id == todo_type and a.summary == 'Bank Account Details'
+            )
+            self.assertEqual(bank_acts.mapped('user_id'), self.approver1 | self.approver2)
+            self.assertTrue(all('VERIFY bank account number and IFSC with document attached' in (a.note or '') for a in bank_acts))
+
+            # Activity on res.partner for not-found IFSC
+            partner_acts = self.vendor.activity_ids.filtered(
+                lambda a: a.activity_type_id == todo_type
+                and a.summary == 'Bank and IFSC not found, Accounting number not added'
+            )
+            self.assertEqual(partner_acts.mapped('user_id'), self.approver1 | self.approver2)
+
+    def test_02_edit_bank_or_acc_number_resets_allow_out_payment_and_notifies(self):
+        partner_bank = self.env['res.partner.bank'].with_user(self.approver1).create({
+            'partner_id': self.vendor.id,
+            'bank_id': self.bank_yes.id,
+            'acc_number': '123456789012',
+            'allow_out_payment': False,
+        })
+        self.assertFalse(partner_bank.allow_out_payment)
+
+        # Non-validate user cannot set allow_out_payment=True
+        with self.assertRaises(UserError):
+            partner_bank.with_user(self.end_user).write({'allow_out_payment': True})
+
+        # Approver marks allow_out_payment=True
+        partner_bank.with_user(self.approver1).write({'allow_out_payment': True})
+        self.assertTrue(partner_bank.allow_out_payment)
+
+        # End user edits bank_id -> allow_out_payment resets to False + To-Do triggered
+        partner_bank.with_user(self.end_user).write({'bank_id': self.bank_hdfc.id})
+        self.assertFalse(partner_bank.allow_out_payment)
+        if 'banking.approval.config' in self.env:
+            acts = partner_bank.activity_ids.filtered(lambda a: a.summary == 'Bank Account Details')
+            self.assertEqual(acts.mapped('user_id'), self.approver1 | self.approver2)
+
+        # Approver re-trusts, then end user edits acc_number -> resets to False + To-Do triggered
+        partner_bank.with_user(self.approver2).write({'allow_out_payment': True})
+        self.assertTrue(partner_bank.allow_out_payment)
+        partner_bank.with_user(self.end_user).write({'acc_number': '555666777888'})
+        self.assertFalse(partner_bank.allow_out_payment)
+        if 'banking.approval.config' in self.env:
+            acts = partner_bank.activity_ids.filtered(lambda a: a.summary == 'Bank Account Details')
+            self.assertEqual(acts.mapped('user_id'), self.approver1 | self.approver2)
+
+    def test_03_bank_search_by_ifsc_and_create_restricted_to_admin(self):
+        found = self.env['res.bank'].name_search('HDFC0000039')
+        self.assertIn(self.bank_hdfc.id, [r[0] for r in found])
+
+        # Non-admin cannot create res.bank via name_create or create
+        with self.assertRaises(AccessError):
+            self.env['res.bank'].with_user(self.end_user).name_create('UTIB0000066')
+        with self.assertRaises(AccessError):
+            self.env['res.bank'].with_user(self.end_user).create({'name': 'Axis Test', 'ifsc_code': 'UTIB0000066'})
+
+        # Admin CAN create res.bank
+        created = self.env['res.bank'].with_user(self.admin_user).create({
+            'name': 'Axis Admin Bank',
+            'ifsc_code': 'UTIB0000066',
+        })
+        self.assertTrue(created.exists())
+
+        # get_view disables create on bank_id for non-admin, leaves enabled for admin
+        end_view = self.env['res.partner.bank'].with_user(self.end_user).get_view(view_type='form')
+        end_doc = etree.fromstring(end_view['arch'])
+        end_bank_node = end_doc.xpath("//field[@name='bank_id']")[0]
+        end_opts = ast.literal_eval(end_bank_node.get('options') or '{}')
+        self.assertTrue(end_opts.get('no_create'))
+        self.assertTrue(end_opts.get('no_create_edit'))
+        self.assertTrue(end_opts.get('no_quick_create'))
+
+        admin_view = self.env['res.partner.bank'].with_user(self.admin_user).get_view(view_type='form')
+        admin_doc = etree.fromstring(admin_view['arch'])
+        admin_bank_node = admin_doc.xpath("//field[@name='bank_id']")[0]
+        admin_opts = ast.literal_eval(admin_bank_node.get('options') or '{}')
+        self.assertFalse(admin_opts.get('no_create'))
