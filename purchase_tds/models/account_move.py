@@ -121,9 +121,12 @@ class AccountMove(models.Model):
                         "You must create a TDS Entry before posting this bill. "
                         "Please click the 'TDS Entry' button to create and confirm the TDS entry."
                     ) % {'po_ref': po_ref})
-        res = super().action_post()
-        for move in self:
-            if move.move_type in ('in_invoice', 'in_refund'):
+        return super().action_post()
+
+    def _post(self, soft=True):
+        posted = super()._post(soft=soft)
+        for move in posted:
+            if move.state == 'posted' and move.move_type in ('in_invoice', 'in_refund'):
                 posted_tds_moves = move.l10n_in_withhold_move_ids.filtered(lambda m: m.state == 'posted')
                 if posted_tds_moves:
                     inv_lines = move.line_ids.filtered(
@@ -134,7 +137,7 @@ class AccountMove(models.Model):
                     )
                     if inv_lines and wh_lines:
                         (inv_lines + wh_lines).reconcile()
-        return res
+        return posted
 
     def bora_action_approve_bill(self):
         self.ensure_one()
