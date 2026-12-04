@@ -5,10 +5,70 @@
         <field name="model">res.partner.bank</field>
         <field name="inherit_id" ref="account.view_partner_bank_form_inherit_account"/>
         <field name="arch" type="xml">
+            <!-- Trust approval header: Approve / Reject buttons and statusbar -->
+            <xpath expr="//sheet" position="before">
+                <header>
+                    <field name="ks_can_approve_trust" invisible="1"/>
+                    <button name="action_approve_bank_trust"
+                            string="Approve"
+                            type="object"
+                            class="btn-primary"
+                            invisible="ks_trust_state != 'pending' or not ks_can_approve_trust"/>
+                    <button name="action_reject_bank_trust"
+                            string="Reject"
+                            type="object"
+                            class="btn-secondary"
+                            invisible="ks_trust_state != 'pending' or not ks_can_approve_trust"/>
+                    <field name="ks_trust_state"
+                           widget="statusbar"
+                           statusbar_visible="draft,pending,approved"/>
+                </header>
+            </xpath>
+
             <!-- Allow editing account number even when previously trusted;
                  write() automatically resets allow_out_payment to False and triggers verification. -->
             <xpath expr="//field[@name='acc_number']" position="attributes">
                 <attribute name="readonly">0</attribute>
+            </xpath>
+
+            <!-- Ticking Send Money sends a trust approval request; only Global Banking Approvers
+                 can mark Trusted via the Approve button. -->
+            <xpath expr="//label[@for='allow_out_payment']/following-sibling::div[1]" position="replace">
+                <div class="d-flex gap-2">
+                    <field name="allow_out_payment"
+                           widget="boolean_toggle"
+                           options="{}"
+                           readonly="ks_trust_state == 'pending' or (allow_out_payment and not user_has_group_validate_bank_account)"
+                           class="w-25"/>
+                    <span class="d-flex gap-2 w-100">
+                        <span invisible="allow_out_payment or ks_trust_state in ('pending', 'rejected')" class="text-muted">Untrusted</span>
+                        <span invisible="allow_out_payment or ks_trust_state != 'pending'" class="text-warning fw-bold">Pending Approval</span>
+                        <span invisible="allow_out_payment or ks_trust_state != 'rejected'" class="text-danger fw-bold">Rejected</span>
+                        <span invisible="not allow_out_payment" class="text-success fw-bold">Trusted</span>
+                    </span>
+                </div>
+            </xpath>
+
+            <xpath expr="//label[@for='allow_out_payment']/following-sibling::div[2]" position="after">
+                <field name="ks_trust_requested_by" invisible="not ks_trust_requested_by"/>
+                <field name="ks_trust_approved_by" invisible="not ks_trust_approved_by"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_partner_bank_tree_inherit_ks_contact" model="ir.ui.view">
+        <field name="name">res.partner.bank.tree.inherit.ks.contact</field>
+        <field name="model">res.partner.bank</field>
+        <field name="inherit_id" ref="base.view_partner_bank_tree"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='allow_out_payment']" position="after">
+                <field name="ks_trust_state"
+                       widget="badge"
+                       decoration-muted="ks_trust_state == 'draft'"
+                       decoration-warning="ks_trust_state == 'pending'"
+                       decoration-success="ks_trust_state == 'approved'"
+                       decoration-danger="ks_trust_state == 'rejected'"
+                       optional="show"/>
             </xpath>
         </field>
     </record>
