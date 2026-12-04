@@ -688,6 +688,7 @@ class VendorKycWizard(models.TransientModel):
                 update_vals['bank_detail'] = [(5, 0, 0)] + bank_data
                 update_vals['address_detail'] = [(5, 0, 0)] + address_data
                 kyc_record.write(update_vals)
+                kyc_record.sudo()._sync_bank_details_to_partner(overseas=bool(self.is_overseas))
 
                 self.partner_id.write({
                     'is_kyc': True,
@@ -751,6 +752,7 @@ class VendorKycWizard(models.TransientModel):
                 ))
             
             kyc_record = self.env['res.partner.kyc.approval'].create(kyc_vals)
+            kyc_record.sudo()._sync_bank_details_to_partner(overseas=bool(self.partner_id.is_overseas))
 
         # Link attachments to the new KYC record
         # attachment_fields = [

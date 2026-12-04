@@ -1,12 +1,10 @@
 # -*- coding: utf-8 -*-
 import logging
 from odoo import models, fields, _
-from odoo.exceptions import UserError
-from odoo.addons.base.models.res_bank import sanitize_account_number
+
+from .vendor_approval import IFSC_NOT_FOUND_SUMMARY
 
 _logger = logging.getLogger(__name__)
-
-IFSC_NOT_FOUND_SUMMARY = "Bank and IFSC not found, Accounting number not added"
 
 
 class SurveyUserInput(models.Model):
@@ -104,23 +102,52 @@ class SurveyUserInput(models.Model):
     def _find_partner_by_email(self, email, overseas=False):
         if not email:
             return self.env['res.partner'].browse()
+        Partner = self.env['res.partner'].sudo()
         if overseas:
             # Overseas partners can be vendors, customers, or both — match on is_overseas only
-            return self.env['res.partner'].sudo().search([
+            partner = Partner.search([
                 ('email', '=ilike', email),
                 ('is_overseas', '=', True),
             ], limit=1)
-        # Indian vendor survey: match vendor first, then fall back to overseas
-        partner = self.env['res.partner'].sudo().search([
+            if partner:
+                return partner
+        else:
+            # Indian vendor survey: match vendor first, then fall back to overseas
+            partner = Partner.search([
+                ('email', '=ilike', email),
+                ('is_vendor', '=', True),
+            ], limit=1)
+            if partner:
+                return partner
+            partner = Partner.search([
+                ('email', '=ilike', email),
+                ('is_overseas', '=', True),
+            ], limit=1)
+            if partner:
+                return partner
+        # Fallback: match contact by email even when vendor/overseas flags are not yet set
+        partner = Partner.search([
             ('email', '=ilike', email),
-            ('is_vendor', '=', True),
-        ], limit=1)
+            ('user_ids', '=', False),
+        ], order='is_company desc, id asc', limit=1)
         if partner:
             return partner
-        return self.env['res.partner'].sudo().search([
+        return Partner.search([
             ('email', '=ilike', email),
-            ('is_overseas', '=', True),
-        ], limit=1)
+        ], order='is_company desc, id asc', limit=1)
+
+    def _resolve_kyc_partner(self, vendor_email, fallback_email='', overseas=False):
+        """Resolve matching res.partner from submitted email, fallback email, or survey partner_id."""
+        partner = self._find_partner_by_email(vendor_email, overseas=overseas)
+        if not partner and fallback_email and fallback_email.lower() != (vendor_email or '').lower():
+            partner = self._find_partner_by_email(fallback_email, overseas=overseas)
+        if not partner and self.partner_id:
+            p = self.partner_id.sudo()
+            is_internal_user_partner = bool(p.user_ids.filtered(lambda u: not u.share))
+            email_matches = (p.email or '').strip().lower() == (vendor_email or '').strip().lower()
+            if not is_internal_user_partner or email_matches or not vendor_email:
+                partner = p
+        return partner
 
     def _get_email_from_lines(self, email_question_xmlid):
         """Read submitted email from the survey answer lines (fallback when self.email is empty)."""
@@ -185,18 +212,19 @@ class SurveyUserInput(models.Model):
         except Exception:
             pass  # Don't let error storage itself break anything
 
-    def _save_kyc_record(self, values, attachments_by_field, vendor_email, overseas=False):
+    def _save_kyc_record(self, values, attachments_by_field, vendor_email, overseas=False, fallback_email=''):
         """Find partner, create/update KYC record, update partner flags."""
         # Finalise many2many attachment commands
-        KycModel = self.env['res.partner.kyc.approval']
+        KycModel = self.env['res.partner.kyc.approval'].sudo()
         for field_name, att_ids in attachments_by_field.items():
             field = KycModel._fields.get(field_name)
             if field and field.type == 'many2many':
                 values[field_name] = [(6, 0, att_ids)]
 
-        _logger.info("KYC survey (input %s): email=%r keys=%s", self.id, vendor_email, list(values.keys()))
+        _logger.info("KYC survey (input %s): email=%r fallback=%r keys=%s", self.id, vendor_email, fallback_email, list(values.keys()))
 
-        if not vendor_email:
+        partner = self._resolve_kyc_partner(vendor_email, fallback_email=fallback_email, overseas=overseas)
+        if not partner and not vendor_email and not fallback_email:
             self._set_kyc_error(
                 "Your KYC form was submitted but we could not link it to your account because "
                 "no email address was found in your submission. Please contact your point of contact "
@@ -204,27 +232,36 @@ class SurveyUserInput(models.Model):
             )
             return
 
-        partner = self._find_partner_by_email(vendor_email, overseas=overseas)
         if not partner:
             self._set_kyc_error(
                 f"Your KYC form was submitted but no registered contact was found for the email address "
-                f"'{vendor_email}'. Please ensure your email matches the one registered in our system, "
+                f"'{vendor_email or fallback_email}'. Please ensure your email matches the one registered in our system, "
                 f"or contact your point of contact at Bora Multicorp."
             )
             return
 
+        partner = partner.sudo()
         _logger.info("KYC survey (input %s): matched partner '%s' (id=%s)", self.id, partner.name, partner.id)
         values['partner_id'] = partner.id
+
+        # Keep survey participation linked to the resolved contact and clear stale errors
+        input_updates = {}
+        if self.partner_id != partner:
+            input_updates['partner_id'] = partner.id
+        if self.kyc_error_message:
+            input_updates['kyc_error_message'] = False
+        if input_updates:
+            self.sudo().write(input_updates)
 
         try:
             existing_kyc = KycModel.search(
                 [('partner_id', '=', partner.id)], order='create_date desc', limit=1
             )
 
-            # For overseas partners, always update existing record (handles expired + rejected cases
-            # where is_kyc may still be True because the partner already has an approved record).
-            if existing_kyc and (not partner.is_kyc or overseas):
-                # Re-KYC: clear o2m children first, then update
+            # Always update existing KYC record when one already exists for this partner;
+            # creating a second record violates res.partner.kyc.approval uniqueness when is_kyc=True.
+            if existing_kyc:
+                # Re-KYC / re-submission: clear o2m children first, then update
                 _logger.info("KYC survey (input %s): Re-KYC — updating record %s", self.id, existing_kyc.id)
                 for director in existing_kyc.directors_detail:
                     director.write({
@@ -265,110 +302,83 @@ class SurveyUserInput(models.Model):
 
     def _find_matching_bank_by_ifsc(self, ifsc, overseas=False):
         """Find a res.bank record whose ifsc_code (or swift_code for overseas) matches ``ifsc``."""
-        if not ifsc:
-            return self.env['res.bank'].browse()
-        code_upper = ifsc.strip().upper()
-        Bank = self.env['res.bank'].sudo()
-        candidates = Bank.search([('ifsc_code', '=ilike', ifsc)])
-        bank = candidates.filtered(
-            lambda b: (b.ifsc_code or '').strip().upper() == code_upper
-        )[:1]
-        if not bank and overseas:
-            swift_candidates = Bank.search([('swift_code', '=ilike', ifsc)])
-            bank = swift_candidates.filtered(
-                lambda b: (b.swift_code or '').strip().upper() == code_upper
-            )[:1]
-        return bank
+        return self.env['res.partner.kyc.approval']._find_matching_bank_by_ifsc(
+            ifsc, overseas=overseas
+        )
 
     def _schedule_ifsc_not_found_activities(self, partner, bank_name, acc_number, ifsc):
         """Notify all Global Banking Approval users with a To-Do activity on res.partner."""
-        approvers = self.env['res.partner.bank'].sudo().new({
-            'partner_id': partner.id,
-        })._get_global_banking_approvers()
-        if not approvers:
-            return
-        todo_type = self.env.ref('mail.mail_activity_data_todo', raise_if_not_found=False)
-        today = fields.Date.context_today(self)
-        note = _(
-            "Bank details from KYC survey could not be added because Bank/IFSC was not found.\n"
-            "Bank Name: %s\nAccount Number: %s\nIFSC Code: %s"
-        ) % (bank_name or '-', acc_number or '-', ifsc or '-')
-        partner_sudo = partner.sudo()
-        for user in approvers:
-            existing = partner_sudo.activity_ids.filtered(
-                lambda a, u=user: a.user_id == u
-                and a.summary == IFSC_NOT_FOUND_SUMMARY
-                and (not ifsc or ifsc in (a.note or ''))
-                and (not todo_type or a.activity_type_id == todo_type)
-            )
-            if not existing:
-                partner_sudo.activity_schedule(
-                    act_type_xmlid='mail.mail_activity_data_todo',
-                    summary=IFSC_NOT_FOUND_SUMMARY,
-                    note=note,
-                    user_id=user.id,
-                    date_deadline=today,
-                )
+        return self.env['res.partner.kyc.approval']._schedule_ifsc_not_found_activities(
+            partner, bank_name, acc_number, ifsc
+        )
 
     def _sync_kyc_bank_details_to_partner(self, partner, kyc_record, overseas=False):
         """Populate res.partner.bank from KYC bank lines and log cheque docs in partner chatter."""
-        PartnerBank = self.env['res.partner.bank'].sudo().with_context(active_test=False)
+        return kyc_record.sudo()._sync_bank_details_to_partner(overseas=overseas)
 
-        for bank_line in kyc_record.bank_detail:
-            bank_name = (bank_line.bank_name or '').strip()
-            acc_number = (bank_line.account_no or '').strip()
-            ifsc = (bank_line.ifsc_code or '').strip()
+    def _extract_matrix_bank_rows(self, row_data_map, line_map, overseas=False):
+        """Convert custom bank matrix rows into One2many (0, 0, vals) commands for bank_detail."""
+        bank_cmds = []
+        for row_id, row in row_data_map.items():
+            row_lines = line_map.get(row_id, {})
+            lower_row = {(k or '').strip().lower(): v for k, v in row.items()}
 
-            # Always attach cheque document(s) to res.partner chatter log note,
-            # even when bank/IFSC is not found.
-            cheque_attachments = [
-                (att.name or 'cheque', att.raw)
-                for att in bank_line.bank_cheque_attachments.sudo()
-                if att.raw
-            ]
-            if cheque_attachments:
-                partner.sudo().message_post(
-                    body=_("cheque doc (Bank: %s, Account Number: %s, IFSC Code: %s)") % (
-                        bank_name or '-',
-                        acc_number or '-',
-                        ifsc or '-',
-                    ),
-                    message_type='comment',
-                    subtype_xmlid='mail.mt_note',
-                    attachments=cheque_attachments,
-                )
+            bank_name = row.get('Bank Name') or lower_row.get('bank name')
+            acc_no = row.get('Account Number') or lower_row.get('account number') or lower_row.get('account no')
+            ifsc_key = 'swift code' if overseas else 'ifsc code'
+            ifsc_val = (
+                row.get('SWIFT Code' if overseas else 'IFSC Code')
+                or lower_row.get(ifsc_key)
+                or lower_row.get('ifsc code')
+                or lower_row.get('swift code')
+            )
 
-            bank = self._find_matching_bank_by_ifsc(ifsc, overseas=overseas)
-            if not bank or not acc_number:
-                self._schedule_ifsc_not_found_activities(partner, bank_name, acc_number, ifsc)
+            # Fall back to column flags (is_acc_no / is_ifsc) if column headers differ
+            cheque_ml = row_lines.get('Cancelled Cheque')
+            for col_name, ml in row_lines.items():
+                ans = ml.suggested_answer_id
+                if not acc_no and getattr(ans, 'is_acc_no', False):
+                    acc_no = ml.value_text_box or ml.value_char_box
+                if not ifsc_val and getattr(ans, 'is_ifsc', False):
+                    ifsc_val = ml.value_text_box or ml.value_char_box
+                if not cheque_ml and ml.answer_type == 'ans_sh_file':
+                    cheque_ml = ml
+
+            cheque_file = (
+                row.get('Cancelled Cheque')
+                or lower_row.get('cancelled cheque')
+                or (cheque_ml.value_ans_sh_file if cheque_ml else None)
+            )
+            cheque_fname = (cheque_ml.value_ans_sh_file_fname if cheque_ml else None) or 'cheque'
+            cheque_cmds = []
+            if isinstance(cheque_file, list):
+                for entry in cheque_file:
+                    if isinstance(entry, dict):
+                        data = entry.get('datas') or entry.get('value')
+                        fname = entry.get('filename') or cheque_fname
+                        if data:
+                            cheque_cmds.append((0, 0, {'name': fname, 'type': 'binary', 'datas': data}))
+            elif cheque_file:
+                cheque_cmds.append((0, 0, {'name': cheque_fname, 'type': 'binary', 'datas': cheque_file}))
+
+            if not any([bank_name, acc_no, ifsc_val, cheque_cmds]):
                 continue
 
-            sanitized = sanitize_account_number(acc_number)
-            existing_bank = PartnerBank.search([
-                ('partner_id', '=', partner.id),
-                ('sanitized_acc_number', '=', sanitized),
-            ], limit=1)
-
-            if existing_bank:
-                update_vals = {}
-                if not existing_bank.active:
-                    update_vals['active'] = True
-                    update_vals['allow_out_payment'] = False
-                if existing_bank.bank_id != bank:
-                    update_vals['bank_id'] = bank.id
-                if existing_bank.acc_number != acc_number:
-                    update_vals['acc_number'] = acc_number
-                if update_vals:
-                    existing_bank.write(update_vals)
-                    if 'bank_id' not in update_vals and 'acc_number' not in update_vals and not existing_bank.allow_out_payment:
-                        existing_bank._schedule_bank_verification_activities()
-            else:
-                PartnerBank.create({
-                    'partner_id': partner.id,
-                    'bank_id': bank.id,
-                    'acc_number': acc_number,
-                    'allow_out_payment': False,
-                })
+            vals = {
+                'bank_name': bank_name,
+                'account_no': acc_no,
+                'ifsc_code': ifsc_val,
+                'bank_cheque_attachments': cheque_cmds or False,
+            }
+            if overseas:
+                vals['iban_no'] = row.get('IBAN No') or lower_row.get('iban no') or False
+                vals['intermediate_bank_code'] = (
+                    row.get('Intermediate Bank Code')
+                    or lower_row.get('intermediate bank code')
+                    or False
+                )
+            bank_cmds.append((0, 0, vals))
+        return bank_cmds
 
     # -------------------------------------------------------------------------
     # _mark_done override
@@ -431,17 +441,17 @@ class SurveyUserInput(models.Model):
 
         values = {}
         attachments_by_field = {}
-        vendor_email = (self.email or '').strip()
+        submitted_email = ''
+        fallback_email = (self.email or '').strip()
         processed_matrix_ids = set()
 
         for line in self.user_input_line_ids:
             q_id = line.question_id.id
             qtype = line.question_id.question_type
 
-            # Extract email for partner lookup
+            # Extract email for partner lookup (prefer explicitly submitted email answer)
             if email_q and q_id == email_q.id:
-                if not vendor_email:
-                    vendor_email = (line.value_char_box or '').strip()
+                submitted_email = (line.value_char_box or '').strip() or submitted_email
                 continue
 
             field_name = question_map.get(q_id)
@@ -466,17 +476,9 @@ class SurveyUserInput(models.Model):
                 row_data_map, line_map = self._build_matrix_maps(line.question_id)
 
                 if matrix_type == "bank":
-                    values['bank_detail'] = []
-                    for row_id, row in row_data_map.items():
-                        cheque_file = row.get('Cancelled Cheque')
-                        cheque_ml = line_map[row_id].get('Cancelled Cheque')
-                        cheque_fname = (cheque_ml.value_ans_sh_file_fname if cheque_ml else None) or 'cheque'
-                        values['bank_detail'].append((0, 0, {
-                            'bank_name': row.get('Bank Name'),
-                            'account_no': row.get('Account Number'),
-                            'ifsc_code': row.get('IFSC Code'),
-                            'bank_cheque_attachments': [(0, 0, {'name': cheque_fname, 'type': 'binary', 'datas': cheque_file})] if cheque_file else False,
-                        }))
+                    values['bank_detail'] = self._extract_matrix_bank_rows(
+                        row_data_map, line_map, overseas=False
+                    )
 
                 elif matrix_type == "director":
                     values['directors_detail'] = []
@@ -511,7 +513,10 @@ class SurveyUserInput(models.Model):
                         for row in row_data_map.values()
                     ]
 
-        self._save_kyc_record(values, attachments_by_field, vendor_email)
+        vendor_email = submitted_email or fallback_email
+        self._save_kyc_record(
+            values, attachments_by_field, vendor_email, fallback_email=fallback_email
+        )
 
     # -------------------------------------------------------------------------
     # Overseas KYC survey
@@ -544,17 +549,17 @@ class SurveyUserInput(models.Model):
 
         values = {}
         attachments_by_field = {}
-        vendor_email = (self.email or '').strip()
+        submitted_email = ''
+        fallback_email = (self.email or '').strip()
         processed_matrix_ids = set()
 
         for line in self.user_input_line_ids:
             q_id = line.question_id.id
             qtype = line.question_id.question_type
 
-            # Extract email for partner lookup
+            # Extract email for partner lookup (prefer explicitly submitted email answer)
             if email_q and q_id == email_q.id:
-                if not vendor_email:
-                    vendor_email = (line.value_char_box or '').strip()
+                submitted_email = (line.value_char_box or '').strip() or submitted_email
                 continue
 
             field_name = question_map.get(q_id)
@@ -579,19 +584,9 @@ class SurveyUserInput(models.Model):
                 row_data_map, line_map = self._build_matrix_maps(line.question_id)
 
                 if matrix_type == "bank":
-                    values['bank_detail'] = []
-                    for row_id, row in row_data_map.items():
-                        cheque_file = row.get('Cancelled Cheque')
-                        cheque_ml = line_map[row_id].get('Cancelled Cheque')
-                        cheque_fname = (cheque_ml.value_ans_sh_file_fname if cheque_ml else None) or 'cheque'
-                        values['bank_detail'].append((0, 0, {
-                            'bank_name': row.get('Bank Name'),
-                            'account_no': row.get('Account Number'),
-                            'ifsc_code': row.get('SWIFT Code'),
-                            'iban_no': row.get('IBAN No') or False,
-                            'intermediate_bank_code': row.get('Intermediate Bank Code') or False,
-                            'bank_cheque_attachments': [(0, 0, {'name': cheque_fname, 'type': 'binary', 'datas': cheque_file})] if cheque_file else False,
-                        }))
+                    values['bank_detail'] = self._extract_matrix_bank_rows(
+                        row_data_map, line_map, overseas=True
+                    )
 
                 elif matrix_type == "director":
                     values['directors_detail'] = []
@@ -625,4 +620,7 @@ class SurveyUserInput(models.Model):
                         for row in row_data_map.values()
                     ]
 
-        self._save_kyc_record(values, attachments_by_field, vendor_email, overseas=True)
+        vendor_email = submitted_email or fallback_email
+        self._save_kyc_record(
+            values, attachments_by_field, vendor_email, overseas=True, fallback_email=fallback_email
+        )
