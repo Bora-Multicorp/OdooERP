@@ -584,9 +584,9 @@ class PurchaseOrder(models.Model):
     def is_dubai_or_hk_company(self):
         """Return True if company country is Dubai (AE) or Hong Kong (HK)."""
         if not self:
-            comp = self.env.company
+            comp = self.env.company.sudo()
         else:
-            comp = self[0].company_id or self.env.company
+            comp = (self[0].company_id or self.env.company).sudo()
         country = comp.country_id or (comp.partner_id and comp.partner_id.country_id) if comp else False
         code = (country.code or getattr(comp, 'country_code', '') or '').strip().upper() if country or comp else ''
         name = (country.name or '').strip().lower() if country else ''

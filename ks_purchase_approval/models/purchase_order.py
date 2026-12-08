@@ -175,9 +175,8 @@ class PurchaseOrder(models.Model):
 
     @api.depends('company_id', 'bill_to_id')
     def _compute_bill_to_partner_ids(self):
-        purchase_group = self.env.ref('purchase.group_purchase_user', raise_if_not_found=False)
-        purchase_users = purchase_group.users if purchase_group else self.env['res.users']
-        exec_user_ids = list(set(purchase_users.ids + ([self.env.uid] if self.env.uid else [])))
+        wh_model = self.env['stock.warehouse'].sudo()
+        exec_user_ids = wh_model._get_purchase_exec_user_ids()
 
         for order in self:
             company = (order.company_id or self.env.company).sudo()
@@ -185,43 +184,32 @@ class PurchaseOrder(models.Model):
             if company:
                 # 1. Selected company main contact
                 if company.partner_id:
+                    wh_model._ensure_bill_to_partner_access(
+                        company.partner_id, company, exec_user_ids
+                    )
                     partner_ids.add(company.partner_id.id)
-                    if hasattr(company.partner_id, 'purchase_executive_ids') and exec_user_ids:
-                        missing_uids = [uid for uid in exec_user_ids if uid not in company.partner_id.purchase_executive_ids.ids]
-                        if missing_uids:
-                            company.partner_id.sudo().write({
-                                'purchase_executive_ids': [(4, uid) for uid in missing_uids]
-                            })
 
                 # 2. Selected company warehouse contacts
-                warehouses = self.env['stock.warehouse'].sudo().search([('company_id', '=', company.id)])
+                warehouses = wh_model.search([('company_id', '=', company.id)])
                 for wh in warehouses:
-                    if wh.partner_id and wh.partner_id != company.partner_id:
-                        partner_ids.add(wh.partner_id.id)
-                        if hasattr(wh.partner_id, 'purchase_executive_ids') and exec_user_ids:
-                            missing_uids = [uid for uid in exec_user_ids if uid not in wh.partner_id.purchase_executive_ids.ids]
-                            if missing_uids:
-                                wh.partner_id.sudo().write({
-                                    'purchase_executive_ids': [(4, uid) for uid in missing_uids]
-                                })
-                    else:
-                        # Auto-create and link dedicated partner contact for warehouse if missing or sharing company partner
-                        partner_vals = {
-                            'name': wh.name,
-                            'company_id': company.id,
-                            'type': 'contact',
-                        }
-                        if hasattr(self.env['res.partner'], 'purchase_executive_ids') and exec_user_ids:
-                            partner_vals['purchase_executive_ids'] = [(6, 0, exec_user_ids)]
-
-                        wh_partner = self.env['res.partner'].sudo().create(partner_vals)
-                        wh.sudo().write({'partner_id': wh_partner.id})
+                    wh_partner = wh._ensure_dedicated_warehouse_partner(exec_user_ids)
+                    if wh_partner:
                         partner_ids.add(wh_partner.id)
 
             if order.bill_to_id:
                 partner_ids.add(order.bill_to_id.id)
 
-            order.bill_to_partner_ids = [(6, 0, list(partner_ids))]
+            if partner_ids:
+                # Only expose partners readable by the current user so non-stored
+                # Many2many snapshot reads during onchange never raise AccessError.
+                accessible_partners = self.env['res.partner'].with_context(
+                    filter_by_purchase_executive=False,
+                    filter_by_salesperson=False,
+                    restrict_by_sales_executive=False,
+                ).search([('id', 'in', list(partner_ids))])
+                order.bill_to_partner_ids = [(6, 0, accessible_partners.ids)]
+            else:
+                order.bill_to_partner_ids = [(5, 0, 0)]
 
     @api.onchange('company_id')
     def _onchange_company_id_bill_to(self):

@@ -9,7 +9,7 @@ class PurchaseOrder(models.Model):
     @api.model
     def _is_dubai_company(self, company=None):
         """Return True if company is based in Dubai / UAE."""
-        comp = company or self.env.company
+        comp = (company or self.env.company).sudo()
         if not comp:
             return False
         country = comp.country_id or (comp.partner_id and comp.partner_id.country_id)
