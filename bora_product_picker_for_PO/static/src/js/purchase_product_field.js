@@ -5,6 +5,17 @@ import { useService } from '@web/core/utils/hooks';
 import { patch } from '@web/core/utils/patch';
 import { saleOrderLineProductField } from '@sale/js/sale_product_field';
 import { ProductConfiguratorDialog } from '@sale/js/product_configurator_dialog/product_configurator_dialog';
+import { ProductTemplateAttributeLine } from '@sale/js/product_template_attribute_line/product_template_attribute_line';
+
+// Show single-value attribute lines inside the configurator wizard with their value selected
+patch(ProductTemplateAttributeLine.prototype, {
+    get showValuesChoice() {
+        return (
+            (this.env.canChangeVariant || this.props.create_variant === 'no_variant') &&
+            (this.props.attribute_values.length >= 1 || this.props.attribute.display_type === 'multi')
+        );
+    },
+});
 
 async function checkAndSelectDirectVariant(orm, lineRecord, productTemplateId, displayName, edit) {
     if (edit || !displayName || !productTemplateId) {
