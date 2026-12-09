@@ -7,6 +7,14 @@ from odoo.tools import format_date
 class StockPicking(models.Model):
     _inherit = 'stock.picking'
 
+    _BORA_E_INVOICE_SYNC_FIELDS = frozenset({
+        'e_invoice',
+        'move_ids',
+        'origin',
+        'state',
+        'picking_type_id',
+    })
+
     pickup_date = fields.Datetime(
         string='Pick-Up Date',
         copy=False,
@@ -276,6 +284,96 @@ class StockPicking(models.Model):
                 'sticky': False,
             }
         }
+
+    def _rebind_e_invoice_attachments(self):
+        """Ensure uploaded E-Invoice attachments are bound to this picking when missing a parent."""
+        for picking in self.sudo():
+            to_update = picking.e_invoice.filtered(
+                lambda a: a.res_model != self._name or not a.res_id
+            )
+            if to_update:
+                to_update.write({
+                    'res_model': self._name,
+                    'res_id': picking.id,
+                })
+
+    def _bora_get_linked_purchase_orders_for_attachments(self):
+        PurchaseOrder = self.env['purchase.order'].sudo()
+        pos = PurchaseOrder
+        for picking in self.sudo():
+            if picking.picking_type_code != 'incoming':
+                continue
+            move_pos = picking.move_ids.mapped('purchase_line_id.order_id').filtered(lambda o: o)
+            pos |= move_pos
+            if not move_pos and picking.origin:
+                origins = [o.strip() for o in picking.origin.split(',') if o.strip()]
+                if origins:
+                    pos |= PurchaseOrder.search([('name', 'in', origins)])
+        return pos
+
+    def _bora_get_linked_vendor_bills_for_attachments(self):
+        AccountMove = self.env['account.move'].sudo()
+        pos = self._bora_get_linked_purchase_orders_for_attachments()
+        if not pos:
+            return AccountMove
+
+        bills = AccountMove.search([
+            ('move_type', '=', 'in_invoice'),
+            ('state', '!=', 'cancel'),
+            ('line_ids.purchase_line_id.order_id', 'in', pos.ids),
+        ])
+
+        po_names = {p.name for p in pos if p.name}
+        if po_names:
+            name_list = list(po_names)
+            domain = [('move_type', '=', 'in_invoice'), ('state', '!=', 'cancel')]
+            if len(name_list) == 1:
+                domain.append(('invoice_origin', 'ilike', name_list[0]))
+            else:
+                domain.extend(['|'] * (len(name_list) - 1))
+                for name in name_list:
+                    domain.append(('invoice_origin', 'ilike', name))
+            origin_bills = AccountMove.search(domain).filtered(
+                lambda m: bool({o.strip() for o in (m.invoice_origin or '').split(',') if o.strip()} & po_names)
+            )
+            bills |= origin_bills
+
+        return bills.filtered(lambda m: m._bora_is_vendor_bill_for_attachment_sync())
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        pickings = super().create(vals_list)
+        if not self.env.context.get('skip_attachment_sync'):
+            pickings._rebind_e_invoice_attachments()
+            bills = pickings._bora_get_linked_vendor_bills_for_attachments()
+            if bills:
+                bills._bora_sync_receipt_e_invoice_attachments()
+        return pickings
+
+    def write(self, vals):
+        need_sync = not self.env.context.get('skip_attachment_sync') and bool(self._BORA_E_INVOICE_SYNC_FIELDS & set(vals))
+        old_bills = self.env['account.move'].sudo()
+        if need_sync and ({'move_ids', 'origin', 'picking_type_id'} & set(vals)):
+            old_bills = self._bora_get_linked_vendor_bills_for_attachments()
+        res = super().write(vals)
+        if 'e_invoice' in vals:
+            self._rebind_e_invoice_attachments()
+        if need_sync:
+            bills = old_bills | self._bora_get_linked_vendor_bills_for_attachments()
+            if bills:
+                bills._bora_sync_receipt_e_invoice_attachments()
+        return res
+
+    def unlink(self):
+        bills = self.env['account.move'].sudo()
+        if not self.env.context.get('skip_attachment_sync'):
+            bills = self._bora_get_linked_vendor_bills_for_attachments()
+        res = super().unlink()
+        if bills and not self.env.context.get('skip_attachment_sync'):
+            bills = bills.exists().filtered(lambda m: m._bora_is_vendor_bill_for_attachment_sync())
+            if bills:
+                bills._bora_sync_receipt_e_invoice_attachments()
+        return res
 
     def action_view_vendor_bill(self):
         self.ensure_one()
