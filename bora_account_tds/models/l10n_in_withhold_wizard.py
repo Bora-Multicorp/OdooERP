@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from odoo import api, fields, models
+from odoo.tools import float_round
 
 
 class L10nInWithholdWizard(models.TransientModel):
@@ -37,3 +38,18 @@ class L10nInWithholdWizardLine(models.TransientModel):
         string="Company",
         store=True,
     )
+
+    @api.model
+    def _tax_compute_all_helper(self, base, tax_id):
+        """Compute withholding tax amount and round it off to the nearest integer."""
+        taxes_res = tax_id.compute_all(
+            base,
+            currency=tax_id.sudo().company_id.currency_id,
+            quantity=1.0,
+            product=False,
+            partner=False,
+            is_refund=False,
+            rounding_method='round_globally',
+        )
+        tax_amount = abs(taxes_res['total_included'] - taxes_res['total_excluded'])
+        return float_round(tax_amount, precision_digits=0, rounding_method='HALF-UP')

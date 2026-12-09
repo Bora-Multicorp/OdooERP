@@ -2,6 +2,7 @@
 from markupsafe import Markup
 
 from odoo import _, api, fields, models
+from odoo.tools import float_round
 
 class PurchaseTDS(models.Model):
     _name = 'purchase.tds'
@@ -38,8 +39,7 @@ class PurchaseTDS(models.Model):
     # === Helper methods ====
     @api.model
     def _tax_compute_all_helper(self, base, tax_id):
-        # Computes the withholding tax amount provided a base and a tax
-        # It is equivalent to: amount = self.base * self.tax_id.amount / 100
+        # Computes the withholding tax amount provided a base and a tax, rounded to the nearest rupee
         taxes_res = tax_id.compute_all(
             base,
             currency=tax_id.sudo().company_id.currency_id,
@@ -47,10 +47,11 @@ class PurchaseTDS(models.Model):
             product=False,
             partner=False,
             is_refund=False,
+            rounding_method='round_globally',
         )
         tax_amount = taxes_res['total_included'] - taxes_res['total_excluded']
         tax_amount = abs(tax_amount)
-        return tax_amount
+        return float_round(tax_amount, precision_digits=0, rounding_method='HALF-UP')
 
     @api.model_create_multi
     def create(self, vals_list):
