@@ -71,19 +71,7 @@ class PurchaseTDSWizard(models.TransientModel):
     # === Helper methods ====
     @api.model
     def _tax_compute_all_helper(self, base, tax_id):
-        # Computes the withholding tax amount provided a base and a tax
-        # It is equivalent to: amount = self.base * self.tax_id.amount / 100
-        taxes_res = tax_id.compute_all(
-            base,
-            currency=tax_id.sudo().company_id.currency_id,
-            quantity=1.0,
-            product=False,
-            partner=False,
-            is_refund=False,
-        )
-        tax_amount = taxes_res['total_included'] - taxes_res['total_excluded']
-        tax_amount = abs(tax_amount)
-        return tax_amount
+        return self.env['purchase.tds']._tax_compute_all_helper(base, tax_id)
 
     def action_confirm_tds(self):
         self.ensure_one()

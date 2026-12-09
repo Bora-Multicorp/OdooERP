@@ -106,3 +106,12 @@ class L10nInWithholdWizard(models.TransientModel):
             return withhold
 
         return super().action_create_and_post_withhold()
+
+
+class L10nInWithholdWizardLine(models.TransientModel):
+    _inherit = 'l10n_in.withhold.wizard.line'
+
+    @api.model
+    def _tax_compute_all_helper(self, base, tax_id):
+        """Compute withholding tax amount and round it off to the nearest integer."""
+        return self.env['purchase.tds']._tax_compute_all_helper(base, tax_id)
