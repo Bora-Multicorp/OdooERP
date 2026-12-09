@@ -203,16 +203,6 @@ class VendorPaymentApprovalRequest(models.Model):
         ('doc_imei_sheet', 'doc_imei_sheet_number', 'doc_imei_sheet_attachment_ids', 'IMEI Sheet'),
         ('doc_other', 'doc_other_number', 'doc_other_attachment_ids', 'Other'),
     )
-    _KS_DOC_SYNC_FIELDS = frozenset({
-        'doc_vendor_bill_attachment_ids',
-        'doc_eway_bill_attachment_ids',
-        'doc_imei_sheet_attachment_ids',
-        'doc_other_attachment_ids',
-        'document_ids',
-        'purchase_order_id',
-        'vendor_bill_id',
-        'state',
-    })
 
     @api.depends('request_user_id')
     @api.depends_context('uid')
@@ -275,81 +265,6 @@ class VendorPaymentApprovalRequest(models.Model):
                     'res_id': rec.id,
                 })
 
-    def _ks_collect_document_attachments(self):
-        """Return ordered dict {att_id: (attachment, target_name)} for active requests."""
-        desired_map = {}
-        attachment_fields = tuple(att_f for _chk_f, _num_f, att_f, _label in self._DOC_CATEGORIES)
-        active_reqs = self.sudo().filtered(lambda r: r.state not in ('rejected', 'cancelled'))
-        if not active_reqs:
-            return desired_map
-
-        for req in active_reqs:
-            for field_name in attachment_fields:
-                for att in req[field_name]:
-                    if att.exists() and att.id not in desired_map:
-                        desired_map[att.id] = (att, att.name)
-
-        legacy_docs = active_reqs.mapped('document_ids')
-        if legacy_docs:
-            doc_by_id = {doc.id: doc for doc in legacy_docs}
-            legacy_atts = self.env['ir.attachment'].sudo().search([
-                ('res_model', '=', 'vendor.payment.approval.document'),
-                ('res_id', 'in', legacy_docs.ids),
-                ('res_field', '=', 'document_attachment'),
-            ], order='id asc')
-            for att in legacy_atts:
-                doc = doc_by_id.get(att.res_id)
-                target_name = (doc.document_filename if doc and doc.document_filename else att.name)
-                if att.id not in desired_map:
-                    desired_map[att.id] = (att, target_name)
-
-        return desired_map
-
-    def _ks_get_linked_vendor_bills(self):
-        """Find all non-cancelled vendor bills linked to these approval requests."""
-        AccountMove = self.env['account.move'].sudo()
-        bills = AccountMove
-        po_ids = set()
-        po_names = set()
-
-        for req in self.sudo():
-            if req.vendor_bill_id:
-                bills |= req.vendor_bill_id
-            if req.purchase_order_id:
-                po_ids.add(req.purchase_order_id.id)
-                if req.purchase_order_id.name:
-                    po_names.add(req.purchase_order_id.name)
-
-        if po_ids:
-            bills |= AccountMove.search([
-                ('move_type', '=', 'in_invoice'),
-                ('state', '!=', 'cancel'),
-                ('line_ids.purchase_line_id.order_id', 'in', list(po_ids)),
-            ])
-
-        if po_names:
-            name_list = list(po_names)
-            domain = [('move_type', '=', 'in_invoice'), ('state', '!=', 'cancel')]
-            if len(name_list) == 1:
-                domain.append(('invoice_origin', 'ilike', name_list[0]))
-            else:
-                domain.extend(['|'] * (len(name_list) - 1))
-                for name in name_list:
-                    domain.append(('invoice_origin', 'ilike', name))
-            origin_bills = AccountMove.search(domain).filtered(
-                lambda m: bool({o.strip() for o in (m.invoice_origin or '').split(',') if o.strip()} & po_names)
-            )
-            bills |= origin_bills
-
-        return bills.filtered(lambda m: m._ks_is_vendor_bill_for_attachment_sync())
-
-    def _ks_sync_vendor_bill_attachments(self):
-        if self.env.context.get('skip_attachment_sync'):
-            return
-        bills = self._ks_get_linked_vendor_bills()
-        if bills:
-            bills._ks_sync_payment_approval_attachments()
-
     @api.model_create_multi
     def create(self, vals_list):
         """Set approval_type and amount_for_approval from PO when not provided."""
@@ -366,32 +281,12 @@ class VendorPaymentApprovalRequest(models.Model):
         requests = super().create(vals_list)
         requests._rebind_attachments()
         requests._create_payment_tracker_records()
-        requests._ks_sync_vendor_bill_attachments()
         return requests
 
     def write(self, vals):
-        need_sync = not self.env.context.get('skip_attachment_sync') and bool(self._KS_DOC_SYNC_FIELDS & set(vals))
-        old_bills = self.env['account.move'].sudo()
-        if need_sync and ('purchase_order_id' in vals or 'vendor_bill_id' in vals):
-            old_bills = self._ks_get_linked_vendor_bills()
         res = super().write(vals)
         if any(att_f in vals for _chk_f, _num_f, att_f, _label in self._DOC_CATEGORIES):
             self._rebind_attachments()
-        if need_sync:
-            bills = old_bills | self._ks_get_linked_vendor_bills()
-            if bills:
-                bills._ks_sync_payment_approval_attachments()
-        return res
-
-    def unlink(self):
-        bills = self.env['account.move'].sudo()
-        if not self.env.context.get('skip_attachment_sync'):
-            bills = self._ks_get_linked_vendor_bills()
-        res = super().unlink()
-        if bills and not self.env.context.get('skip_attachment_sync'):
-            bills = bills.exists().filtered(lambda m: m._ks_is_vendor_bill_for_attachment_sync())
-            if bills:
-                bills._ks_sync_payment_approval_attachments()
         return res
 
     @api.constrains('approval_type', 'remark')
@@ -1035,26 +930,3 @@ class VendorPaymentApprovalDocument(models.Model):
     document_number = fields.Char(string='Document Number', required=True)
     document_attachment = fields.Binary(string='Attachment', attachment=True, required=True)
     document_filename = fields.Char(string='Filename')
-
-    @api.model_create_multi
-    def create(self, vals_list):
-        docs = super().create(vals_list)
-        if not self.env.context.get('skip_attachment_sync'):
-            docs.mapped('request_id')._ks_sync_vendor_bill_attachments()
-        return docs
-
-    def write(self, vals):
-        old_reqs = self.mapped('request_id') if 'request_id' in vals else self.env['vendor.payment.approval.request']
-        res = super().write(vals)
-        if not self.env.context.get('skip_attachment_sync') and (
-            {'document_attachment', 'document_filename', 'request_id'} & set(vals)
-        ):
-            (old_reqs | self.mapped('request_id'))._ks_sync_vendor_bill_attachments()
-        return res
-
-    def unlink(self):
-        reqs = self.mapped('request_id')
-        res = super().unlink()
-        if reqs and not self.env.context.get('skip_attachment_sync'):
-            reqs.exists()._ks_sync_vendor_bill_attachments()
-        return res

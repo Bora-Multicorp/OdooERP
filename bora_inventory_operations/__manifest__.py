@@ -8,7 +8,6 @@
     'depends': [
         'stock',
         'purchase',
-        'purchase_stock',
         'sale',
         'account',
         'stock_delivery',
