@@ -49,6 +49,8 @@
         </header>
         <sheet>
           <field name="is_policy_number_editable" invisible="1"/>
+          <field name="is_category_marine" invisible="1"/>
+          <field name="is_category_fire" invisible="1"/>
           <!-- Payment status ribbon -->
           <widget name="web_ribbon" title="Payment Pending" bg_color="text-bg-danger"
                   invisible="is_paid"/>
@@ -76,6 +78,9 @@
               <field name="insurance_company_id" readonly="state != 'draft'"/>
               <field name="agent_id" readonly="state != 'draft'"/>
               <field name="company_id" groups="base.group_multi_company"
+                     readonly="state != 'draft'"/>
+              <field name="additional_company_ids" widget="many2many_tags"
+                     invisible="not is_category_marine and not is_category_fire"
                      readonly="state != 'draft'"/>
               <field name="property_ids" widget="many2many_tags" string="Collateral Security"
                      readonly="state != 'draft'"/>
@@ -115,6 +120,9 @@
                  string="Warehouse Coverage">
             <field name="warehouse_id" readonly="state != 'draft'"
                    help="The warehouse this policy covers. Marine: balance reduces as goods are shipped out. Fire &amp; Burglary: balance = Sum Insured minus current stock value here."/>
+            <field name="additional_warehouse_id"
+                   invisible="not is_category_fire"
+                   readonly="state != 'draft'"/>
           </group>
           <group invisible="policy_type != 'floater'" string="Floater Covered Locations">
             <field name="floater_location_ids" widget="many2many_tags" nolabel="1"
