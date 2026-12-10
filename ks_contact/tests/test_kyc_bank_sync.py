@@ -30,9 +30,17 @@ class TestKycBankSync(TransactionCase):
             'groups_id': [(6, 0, [cls.acc_user_group.id, cls.validate_bank_group.id])],
         })
         cls.approver2 = cls.env['res.users'].create({
-            'name': 'Global Bank Approver 2',
+            'name': 'Global Bank Level 2 Approver A',
             'login': 'gb_approver_2',
             'email': 'gb_approver_2@example.com',
+            'company_id': cls.company.id,
+            'company_ids': [(4, cls.company.id)],
+            'groups_id': [(6, 0, [cls.acc_user_group.id, cls.validate_bank_group.id])],
+        })
+        cls.approver2_b = cls.env['res.users'].create({
+            'name': 'Global Bank Level 2 Approver B',
+            'login': 'gb_approver_2b',
+            'email': 'gb_approver_2b@example.com',
             'company_id': cls.company.id,
             'company_ids': [(4, cls.company.id)],
             'groups_id': [(6, 0, [cls.acc_user_group.id, cls.validate_bank_group.id])],
@@ -58,21 +66,24 @@ class TestKycBankSync(TransactionCase):
             cls.env['banking.approval.config'].search([('active', '=', True)]).write({'active': False})
             cls.config = cls.env['banking.approval.config'].create({
                 'name': 'Global Banking Approval Configuration',
-                'ks_approval_mode': 'single',
-                'ks_approver_1_ids': [(6, 0, [cls.approver1.id, cls.approver2.id])],
+                'ks_approval_mode': 'two_way',
+                'ks_approver_1_ids': [(6, 0, [cls.approver1.id])],
+                'ks_approver_2_ids': [(6, 0, [cls.approver2.id, cls.approver2_b.id])],
                 'ks_cancel_approver_1_ids': [(6, 0, [cls.approver1.id])],
-                'ks_edit_approver_1_ids': [(6, 0, [cls.approver2.id])],
+                'ks_cancel_approver_2_ids': [(6, 0, [cls.approver2.id])],
+                'ks_edit_approver_1_ids': [(6, 0, [cls.approver1.id])],
+                'ks_edit_approver_2_ids': [(6, 0, [cls.approver2.id])],
             })
 
         cls.bank_yes = cls.env['res.bank'].create({
-            'name': 'YES Bank',
-            'bic': 'YESB0000033',
-            'ifsc_code': 'YESB0000033',
+            'name': 'YES Test Bank',
+            'bic': 'TSTY0000033',
+            'ifsc_code': 'TSTY0000033',
         })
         cls.bank_hdfc = cls.env['res.bank'].create({
-            'name': 'HDFC Bank',
-            'bic': 'HDFC0000039',
-            'ifsc_code': 'HDFC0000039',
+            'name': 'HDFC Test Bank',
+            'bic': 'TSTH0000039',
+            'ifsc_code': 'TSTH0000039',
         })
 
         cls.vendor = cls.env['res.partner'].create({
@@ -153,7 +164,7 @@ class TestKycBankSync(TransactionCase):
             {
                 'bank_name': 'yes bank',
                 'acc': '003326900001170',
-                'ifsc': 'yESB0000033',
+                'ifsc': 'tSTY0000033',
                 'cheque': 'yes_cheque.png',
             },
             {
@@ -182,15 +193,15 @@ class TestKycBankSync(TransactionCase):
             bank_acts = partner_bank.activity_ids.filtered(
                 lambda a: a.activity_type_id == todo_type and a.summary == 'Bank Account Details'
             )
-            self.assertEqual(bank_acts.mapped('user_id'), self.approver1 | self.approver2)
+            self.assertEqual(bank_acts.mapped('user_id'), self.approver1 | self.approver2 | self.approver2_b)
             self.assertTrue(all('VERIFY bank account number and IFSC with document attached' in (a.note or '') for a in bank_acts))
 
-            # Activity on res.partner for not-found IFSC
+            # Activity on res.partner for not-found IFSC -> Level 2 approvers ONLY
             partner_acts = self.vendor.activity_ids.filtered(
                 lambda a: a.activity_type_id == todo_type
                 and a.summary == 'Bank and IFSC not found, Accounting number not added'
             )
-            self.assertEqual(partner_acts.mapped('user_id'), self.approver1 | self.approver2)
+            self.assertEqual(partner_acts.mapped('user_id'), self.approver2 | self.approver2_b)
 
     def test_02_trust_approval_and_edit_reset_workflow(self):
         partner_bank = self.env['res.partner.bank'].with_user(self.end_user).create({
@@ -213,14 +224,19 @@ class TestKycBankSync(TransactionCase):
             trust_acts = partner_bank.activity_ids.filtered(
                 lambda a: a.summary == 'Bank Account Trust Approval'
             )
-            self.assertEqual(trust_acts.mapped('user_id'), self.approver1 | self.approver2)
+            # Send Money trust approval notification goes ONLY to Level 2 approvers
+            self.assertEqual(trust_acts.mapped('user_id'), self.approver2 | self.approver2_b)
 
-            # Non-approver cannot approve
+            # Non-approver and Level-1-only approver cannot approve
             with self.assertRaises(UserError):
                 partner_bank.with_user(self.end_user).action_approve_bank_trust()
+            self.assertFalse(partner_bank.with_user(self.approver1).ks_can_approve_trust)
+            with self.assertRaises(UserError):
+                partner_bank.with_user(self.approver1).action_approve_bank_trust()
 
-            # Any ONE Global Banking Approver clicking Approve marks it Trusted
+            # Any ONE Level 2 Global Banking Approver clicking Approve marks it Trusted
             self.assertTrue(partner_bank.with_user(self.approver2).ks_can_approve_trust)
+            self.assertTrue(partner_bank.with_user(self.approver2_b).ks_can_approve_trust)
             partner_bank.with_user(self.approver2).action_approve_bank_trust()
             self.assertTrue(partner_bank.allow_out_payment)
             self.assertEqual(partner_bank.ks_trust_state, 'approved')
@@ -229,7 +245,7 @@ class TestKycBankSync(TransactionCase):
                 lambda a: a.summary in ('Bank Account Details', 'Bank Account Trust Approval')
             ))
         else:
-            partner_bank.with_user(self.approver1).action_approve_bank_trust()
+            partner_bank.with_user(self.approver2).action_approve_bank_trust()
             self.assertTrue(partner_bank.allow_out_payment)
             self.assertEqual(partner_bank.ks_trust_state, 'approved')
 
@@ -239,40 +255,40 @@ class TestKycBankSync(TransactionCase):
         self.assertEqual(partner_bank.ks_trust_state, 'draft')
         if 'banking.approval.config' in self.env:
             acts = partner_bank.activity_ids.filtered(lambda a: a.summary == 'Bank Account Details')
-            self.assertEqual(acts.mapped('user_id'), self.approver1 | self.approver2)
+            self.assertEqual(acts.mapped('user_id'), self.approver1 | self.approver2 | self.approver2_b)
 
-        # Request trust again and reject -> stays Untrusted, state rejected
+        # Request trust again and reject by Level 2 approver -> stays Untrusted, state rejected
         partner_bank.with_user(self.end_user).write({'allow_out_payment': True})
         self.assertEqual(partner_bank.ks_trust_state, 'pending')
-        partner_bank.with_user(self.approver1).action_reject_bank_trust()
+        partner_bank.with_user(self.approver2_b).action_reject_bank_trust()
         self.assertFalse(partner_bank.allow_out_payment)
         self.assertEqual(partner_bank.ks_trust_state, 'rejected')
 
-        # Re-request trust, approve, then edit acc_number -> resets to Untrusted (draft)
+        # Re-request trust, approve by Level 2 approver, then edit acc_number -> resets to Untrusted (draft)
         partner_bank.with_user(self.end_user).write({'allow_out_payment': True})
-        partner_bank.with_user(self.approver1).action_approve_bank_trust()
+        partner_bank.with_user(self.approver2_b).action_approve_bank_trust()
         self.assertTrue(partner_bank.allow_out_payment)
         partner_bank.with_user(self.end_user).write({'acc_number': '555666777888'})
         self.assertFalse(partner_bank.allow_out_payment)
         self.assertEqual(partner_bank.ks_trust_state, 'draft')
         if 'banking.approval.config' in self.env:
             acts = partner_bank.activity_ids.filtered(lambda a: a.summary == 'Bank Account Details')
-            self.assertEqual(acts.mapped('user_id'), self.approver1 | self.approver2)
+            self.assertEqual(acts.mapped('user_id'), self.approver1 | self.approver2 | self.approver2_b)
 
     def test_03_bank_search_by_ifsc_and_create_restricted_to_admin(self):
-        found = self.env['res.bank'].name_search('HDFC0000039')
+        found = self.env['res.bank'].name_search('TSTH0000039')
         self.assertIn(self.bank_hdfc.id, [r[0] for r in found])
 
         # Non-admin cannot create res.bank via name_create or create
         with self.assertRaises(AccessError):
-            self.env['res.bank'].with_user(self.end_user).name_create('UTIB0000066')
+            self.env['res.bank'].with_user(self.end_user).name_create('TSTU0000066')
         with self.assertRaises(AccessError):
-            self.env['res.bank'].with_user(self.end_user).create({'name': 'Axis Test', 'ifsc_code': 'UTIB0000066'})
+            self.env['res.bank'].with_user(self.end_user).create({'name': 'Axis Test', 'ifsc_code': 'TSTU0000066'})
 
         # Admin CAN create res.bank
         created = self.env['res.bank'].with_user(self.admin_user).create({
             'name': 'Axis Admin Bank',
-            'ifsc_code': 'UTIB0000066',
+            'ifsc_code': 'TSTU0000066',
         })
         self.assertTrue(created.exists())
 
@@ -294,7 +310,7 @@ class TestKycBankSync(TransactionCase):
     def test_04_resubmission_when_already_kyc_and_header_email_differs(self):
         """Re-submitting survey when is_kyc=True or logged-in email differs still links partner & bank."""
         # Existing KYC & existing trusted bank account on vendor
-        existing_hdfc = self.env['res.partner.bank'].with_context(ks_approve_bank_trust=True).create({
+        existing_hdfc = self.env['res.partner.bank'].with_user(self.approver2).with_context(ks_approve_bank_trust=True).create({
             'partner_id': self.vendor.id,
             'bank_id': self.bank_hdfc.id,
             'acc_number': '50200065455965',
@@ -304,9 +320,9 @@ class TestKycBankSync(TransactionCase):
             'partner_id': self.vendor.id,
             'email': self.vendor.email,
             'bank_detail': [(0, 0, {
-                'bank_name': 'HDFC Bank',
+                'bank_name': 'HDFC Test Bank',
                 'account_no': '50200065455965',
-                'ifsc_code': 'HDFC0000039',
+                'ifsc_code': 'TSTH0000039',
             })],
         })
         self.vendor.write({'is_kyc': True})
@@ -316,7 +332,7 @@ class TestKycBankSync(TransactionCase):
             [{
                 'bank_name': 'yes bank',
                 'acc': '003326900001170',
-                'ifsc': 'yESB0000033',
+                'ifsc': 'tSTY0000033',
                 'cheque': 'rekyc_yes_cheque.png',
             }],
             submit_email=self.vendor.email,
@@ -347,7 +363,7 @@ class TestKycBankSync(TransactionCase):
             [{
                 'bank_name': 'yes bank',
                 'acc': '777788889999',
-                'ifsc': 'YESB0000033',
+                'ifsc': 'TSTY0000033',
                 'cheque': 'plain_cheque.png',
             }],
             submit_email=plain_contact.email,
