@@ -17,8 +17,16 @@
 
                 <field name="approval_info" widget="html" readonly="1" nolabel="1"/>
 
+                <group invisible="ks_approval_mode != 'two_way'">
+                    <field name="bypass_approver_1"
+                           widget="radio"
+                           options="{'horizontal': true}"
+                           readonly="pm1_already_approved"/>
+                </group>
+
                 <group>
-                    <group string="Level 1 Approver">
+                    <group string="Level 1 Approver"
+                           invisible="ks_approval_mode == 'two_way' and bypass_approver_1 == 'true'">
                         <field name="approver_1_selection"
                                widget="radio"
                                options="{'horizontal': true}"
@@ -26,7 +34,7 @@
                         <field name="approver_1_id"
                                options="{'no_create': True}"
                                invisible="approver_1_selection != 'specific'"
-                               required="approver_1_selection == 'specific'"
+                               required="approver_1_selection == 'specific' and (ks_approval_mode != 'two_way' or bypass_approver_1 != 'true')"
                                readonly="pm1_already_approved"/>
                         <field name="available_approver_1_ids"
                                string="All Level 1 Approvers"
