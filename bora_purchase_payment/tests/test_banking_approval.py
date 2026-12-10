@@ -100,7 +100,7 @@ class TestBankingApproval(TransactionCase):
         })
 
     def _open_and_submit_wizard(self, payment, action_method, lvl1_sel='specific', lvl1_user=None,
-                                lvl2_sel='specific', lvl2_user=None, reason=''):
+                                lvl2_sel='specific', lvl2_user=None, reason='', bypass_lvl1='false'):
         action = getattr(payment.with_user(self.requester), action_method)()
         self.assertEqual(action.get('res_model'), 'banking.payment.approval.wizard')
         wiz_vals = {
@@ -113,6 +113,8 @@ class TestBankingApproval(TransactionCase):
             'approver_2_id': lvl2_user.id if (lvl2_sel == 'specific' and lvl2_user) else False,
             'reason': reason,
         }
+        if bypass_lvl1 is not None:
+            wiz_vals['bypass_approver_1'] = bypass_lvl1
         wiz = self.env['banking.payment.approval.wizard'].with_user(self.requester).with_context(
             **action['context']
         ).create(wiz_vals)
@@ -296,3 +298,55 @@ class TestBankingApproval(TransactionCase):
         self.assertEqual(payment.state, 'canceled')
         if payment.move_id:
             self.assertEqual(payment.move_id.state, 'cancel')
+
+    def test_06_bypass_level1_default_true_and_false(self):
+        self.config.write({'ks_approval_mode': 'two_way'})
+        payment = self._create_payment(payment_type='outbound', amount=1500.0)
+
+        action = payment.with_user(self.requester).action_submit_and_open_wizard()
+        wiz_model = self.env['banking.payment.approval.wizard'].with_user(self.requester).with_context(
+            **action['context']
+        )
+        defaults = wiz_model.default_get(['payment_id', 'request_type', 'bypass_approver_1'])
+        self.assertEqual(defaults.get('bypass_approver_1'), 'true')
+
+        # Submit with default bypass_approver_1='true' (no Level 1 approver selected)
+        self._open_and_submit_wizard(
+            payment, 'action_submit_and_open_wizard',
+            lvl1_sel='specific', lvl1_user=None,
+            lvl2_sel='specific', lvl2_user=self.lvl2_user1,
+            bypass_lvl1=None,
+        )
+        self.assertEqual(payment.state, 'pending_approval')
+        self.assertFalse(payment.ks_has_lvl1_approval)
+        self.assertTrue(payment.ks_is_two_level_approval)
+        self.assertEqual(payment.activity_ids.mapped('user_id'), self.lvl2_user1)
+        self.assertFalse(payment.with_user(self.lvl1_user1).ks_can_approve)
+        self.assertTrue(payment.with_user(self.lvl2_user1).ks_can_approve)
+
+        # Level 2 approves directly without Level 1
+        payment.with_user(self.lvl2_user1)._do_approve('Direct L2 ok')
+        self.assertIn(payment.state, ('in_process', 'paid'))
+        self.assertTrue(payment.ks_payment_approved)
+
+        # Submit a new payment with bypass_approver_1='false': goes L1 -> L2 -> posted
+        payment2 = self._create_payment(payment_type='outbound', amount=2000.0)
+        self._open_and_submit_wizard(
+            payment2, 'action_submit_and_open_wizard',
+            lvl1_sel='specific', lvl1_user=self.lvl1_user1,
+            lvl2_sel='specific', lvl2_user=self.lvl2_user2,
+            bypass_lvl1='false',
+        )
+        self.assertTrue(payment2.ks_has_lvl1_approval)
+        self.assertEqual(payment2.activity_ids.mapped('user_id'), self.lvl1_user1)
+        self.assertTrue(payment2.with_user(self.lvl1_user1).ks_can_approve)
+        self.assertFalse(payment2.with_user(self.lvl2_user2).ks_can_approve)
+
+        payment2.with_user(self.lvl1_user1)._do_approve('L1 ok')
+        self.assertEqual(payment2.state, 'pending_approval')
+        self.assertEqual(payment2.activity_ids.mapped('user_id'), self.lvl2_user2)
+        self.assertTrue(payment2.with_user(self.lvl2_user2).ks_can_approve)
+
+        payment2.with_user(self.lvl2_user2)._do_approve('L2 ok')
+        self.assertIn(payment2.state, ('in_process', 'paid'))
+        self.assertTrue(payment2.ks_payment_approved)
