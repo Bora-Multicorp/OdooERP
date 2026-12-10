@@ -247,8 +247,12 @@
             <xpath expr="//field[@name='order_line']//list//field[@name='product_id']" position="attributes">
                 <attribute name="readonly">parent.ks_qty_only_edit</attribute>
             </xpath>
+            <xpath expr="//field[@name='order_line']//list//field[@name='price_unit']" position="before">
+                <field name="ks_is_manual_price" column_invisible="1"/>
+                <field name="ks_computed_price_unit" column_invisible="1"/>
+            </xpath>
             <xpath expr="//field[@name='order_line']//list//field[@name='price_unit']" position="attributes">
-                <attribute name="readonly">parent.ks_qty_only_edit</attribute>
+                <attribute name="readonly">qty_invoiced != 0 or ks_is_advance_line or parent.ks_qty_only_edit</attribute>
             </xpath>
             <xpath expr="//field[@name='order_line']//list//field[@name='product_uom']" position="attributes">
                 <attribute name="readonly">parent.ks_qty_only_edit</attribute>

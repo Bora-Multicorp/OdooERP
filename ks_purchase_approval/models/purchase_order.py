@@ -1941,14 +1941,16 @@ class PurchaseOrder(models.Model):
     def _is_readonly(self):
         """Override to handle new states. E-com imported POs bypass approvals and are not readonly when confirmed."""
         self.ensure_one()
-        if getattr(self, 'ks_ecom_imported', False):
+        if not self._requires_approval():
             return False
-        if self.state == 'pending_approval':
+        if self.state in ('pending_approval', 'cancel_pending', 'edit_pending', 'done'):
             return True
         if self.state == 'purchase':
-            # For normal users, confirmed PO is readonly
-            if not self.ks_is_pm_user:
-                return True
+            if self.ks_is_pm_user or (
+                self.ks_edit_approved and self.ks_edit_request_user_id == self.env.user
+            ):
+                return False
+            return True
         return super()._is_readonly()
 
     def _ks_update_products_latest_purchase_price(self):
