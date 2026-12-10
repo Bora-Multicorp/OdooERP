@@ -74,7 +74,11 @@ class InsuranceReportWizard(models.TransientModel):
         if not self.include_expired:
             domain.append(('state', '=', 'active'))
         if self.company_ids:
-            domain.append(('company_id', 'in', self.company_ids.ids))
+            domain += [
+                '|',
+                ('company_id', 'in', self.company_ids.ids),
+                ('additional_company_ids', 'in', self.company_ids.ids),
+            ]
         if self.report_type == 'fire_burglary':
             domain.append(('is_fire_burglary', '=', True))
         elif self.report_type == 'marine':

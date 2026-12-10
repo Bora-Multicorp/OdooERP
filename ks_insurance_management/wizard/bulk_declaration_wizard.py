@@ -54,7 +54,12 @@ class BulkDeclarationWizard(models.TransientModel):
             if self.declaration_type in ('fire_burglary', 'both'):
                 types.append('fire_burglary')
             for dtype in types:
-                domain = [('company_id', '=', company.id), ('state', '=', 'active')]
+                domain = [
+                    '|',
+                    ('company_id', '=', company.id),
+                    ('additional_company_ids', 'in', [company.id]),
+                    ('state', '=', 'active'),
+                ]
                 if dtype == 'marine':
                     domain.append(('is_marine', '=', True))
                 else:
@@ -63,6 +68,7 @@ class BulkDeclarationWizard(models.TransientModel):
                 for policy in policies:
                     existing = self.env['insurance.declaration'].search([
                         ('policy_id', '=', policy.id),
+                        ('company_id', '=', company.id),
                         ('date_from', '=', self.date_from),
                         ('date_to', '=', self.date_to),
                         ('declaration_type', '=', dtype),
@@ -77,8 +83,17 @@ class BulkDeclarationWizard(models.TransientModel):
                         })
                         if dtype == 'marine':
                             decl._compute_marine_sales()
-                        elif dtype == 'fire_burglary' and policy.floater_location_ids:
-                            decl.warehouse_id = policy.floater_location_ids[0]
+                        elif dtype == 'fire_burglary':
+                            if policy.floater_location_ids:
+                                decl.warehouse_id = policy.floater_location_ids[0]
+                            elif (
+                                policy.is_category_fire
+                                and policy.additional_warehouse_id
+                                and policy.additional_warehouse_id.company_id == company
+                            ):
+                                decl.warehouse_id = policy.additional_warehouse_id
+                            elif policy.warehouse_id:
+                                decl.warehouse_id = policy.warehouse_id
                             decl._compute_avg_inventory()
                         created |= decl
                     else:

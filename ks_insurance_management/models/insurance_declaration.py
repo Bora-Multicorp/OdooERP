@@ -37,6 +37,16 @@ class InsuranceDeclaration(models.Model):
         help='The company for which this declaration is being filed. '
              'Auto-populated from the selected policy.',
     )
+    allowed_company_ids = fields.Many2many(
+        'res.company',
+        compute='_compute_allowed_company_ids',
+        string='Allowed Companies',
+    )
+    allowed_warehouse_ids = fields.Many2many(
+        'stock.warehouse',
+        compute='_compute_allowed_warehouse_ids',
+        string='Allowed Warehouses',
+    )
     declaration_type = fields.Selection([
         ('marine', 'Marine'), ('fire_burglary', 'Fire & Burglary'),
     ], string='Declaration Type', required=True,
@@ -110,6 +120,55 @@ class InsuranceDeclaration(models.Model):
              '(e.g. pending invoices, adjustments, special consignments).',
     )
 
+    @api.depends(
+        'policy_id',
+        'policy_id.company_id',
+        'policy_id.additional_company_ids',
+        'policy_id.additional_warehouse_id',
+        'policy_id.additional_warehouse_id.company_id',
+        'policy_id.is_category_marine',
+        'policy_id.is_category_fire',
+    )
+    def _compute_allowed_company_ids(self):
+        all_companies = None
+        for rec in self:
+            policy = rec.policy_id
+            if not policy:
+                if all_companies is None:
+                    all_companies = self.env['res.company'].search([])
+                rec.allowed_company_ids = all_companies
+                continue
+            companies = policy.company_id
+            if policy.is_category_marine or policy.is_category_fire:
+                companies |= policy.additional_company_ids
+                if policy.is_category_fire and policy.additional_warehouse_id.company_id:
+                    companies |= policy.additional_warehouse_id.company_id
+            rec.allowed_company_ids = companies
+
+    @api.depends(
+        'policy_id',
+        'policy_id.policy_type',
+        'policy_id.warehouse_id',
+        'policy_id.additional_warehouse_id',
+        'policy_id.floater_location_ids',
+        'policy_id.is_category_fire',
+    )
+    def _compute_allowed_warehouse_ids(self):
+        all_warehouses = None
+        for rec in self:
+            policy = rec.policy_id
+            if not policy or not policy.is_category_fire:
+                if all_warehouses is None:
+                    all_warehouses = self.env['stock.warehouse'].search([])
+                rec.allowed_warehouse_ids = all_warehouses
+                continue
+            if policy.policy_type == 'floater':
+                rec.allowed_warehouse_ids = (
+                    policy.floater_location_ids | policy.warehouse_id | policy.additional_warehouse_id
+                )
+            else:
+                rec.allowed_warehouse_ids = policy.warehouse_id | policy.additional_warehouse_id
+
     @api.onchange('policy_id')
     def _onchange_policy_id(self):
         """Auto-populate fields from the selected policy."""
@@ -120,19 +179,52 @@ class InsuranceDeclaration(models.Model):
             self.company_id = policy.company_id
         if policy.is_marine:
             self.declaration_type = 'marine'
+            self.warehouse_id = False
         elif policy.is_fire_burglary:
             self.declaration_type = 'fire_burglary'
         if policy.insurance_company_id and policy.insurance_company_id.email:
             self.email_to = policy.insurance_company_id.email
         if policy.insurance_type_id and policy.insurance_type_id.marine_applicability:
             self.marine_applicability = policy.insurance_type_id.marine_applicability
-        if policy.is_fire_burglary and not policy.floater_location_ids:
-            warehouses = self.env['stock.warehouse'].search(
-                [('company_id', '=', policy.company_id.id)], limit=1)
-            if warehouses:
-                self.warehouse_id = warehouses[0]
+        if policy.is_fire_burglary:
+            if policy.policy_type == 'floater' and policy.floater_location_ids:
+                self.warehouse_id = policy.floater_location_ids[0]
+            elif policy.warehouse_id:
+                self.warehouse_id = policy.warehouse_id
+            elif policy.is_category_fire and policy.additional_warehouse_id:
+                self.warehouse_id = policy.additional_warehouse_id
+                if policy.additional_warehouse_id.company_id:
+                    self.company_id = policy.additional_warehouse_id.company_id
+            elif not policy.is_category_fire:
+                warehouses = self.env['stock.warehouse'].search(
+                    [('company_id', '=', policy.company_id.id)], limit=1)
+                if warehouses:
+                    self.warehouse_id = warehouses[0]
+            else:
+                self.warehouse_id = False
 
-    @api.onchange('declaration_type', 'date_from', 'date_to', 'warehouse_id')
+    @api.onchange('company_id')
+    def _onchange_company_id_warehouse(self):
+        if (
+            self.policy_id
+            and self.company_id
+            and self.declaration_type == 'fire_burglary'
+            and self.policy_id.is_category_fire
+        ):
+            if not self.warehouse_id or self.warehouse_id.company_id != self.company_id:
+                matching = self.allowed_warehouse_ids.filtered(
+                    lambda w: w.company_id == self.company_id
+                )
+                if matching:
+                    self.warehouse_id = matching[0]
+
+    @api.onchange('warehouse_id')
+    def _onchange_warehouse_id_company(self):
+        if self.warehouse_id and self.policy_id and self.policy_id.is_category_fire:
+            if self.warehouse_id.company_id in self.allowed_company_ids:
+                self.company_id = self.warehouse_id.company_id
+
+    @api.onchange('declaration_type', 'date_from', 'date_to', 'warehouse_id', 'company_id')
     def _onchange_compute_amounts(self):
         if not self.date_from or not self.date_to:
             return
@@ -142,6 +234,10 @@ class InsuranceDeclaration(models.Model):
             self._compute_avg_inventory()
 
     def _compute_marine_sales(self):
+        if not self.company_id:
+            self.sales_amount = 0.0
+            self.declaration_amount = 0.0
+            return
         domain = [
             ('invoice_date', '>=', self.date_from),
             ('invoice_date', '<=', self.date_to),
@@ -149,7 +245,7 @@ class InsuranceDeclaration(models.Model):
             ('state', '=', 'posted'),
             ('company_id', '=', self.company_id.id),
         ]
-        invoices = self.env['account.move'].search(domain)
+        invoices = self.env['account.move'].sudo().search(domain)
         total = 0.0
         for inv in invoices:
             if inv.move_type == 'out_invoice':
@@ -162,7 +258,7 @@ class InsuranceDeclaration(models.Model):
     def _compute_avg_inventory(self):
         if not self.warehouse_id or not self.warehouse_id.lot_stock_id:
             return
-        quants = self.env['stock.quant'].search(
+        quants = self.env['stock.quant'].sudo().search(
             [('location_id', 'child_of', self.warehouse_id.lot_stock_id.id)])
         total = sum(q.quantity * q.product_id.standard_price for q in quants)
         self.avg_inventory_value = total
@@ -171,7 +267,7 @@ class InsuranceDeclaration(models.Model):
     def _get_marine_invoice_lines(self):
         """Invoice-wise lines for Marine Declaration report. Returns account.move recordset."""
         self.ensure_one()
-        if self.declaration_type != 'marine':
+        if self.declaration_type != 'marine' or not self.company_id:
             return self.env['account.move']
         domain = [
             ('invoice_date', '>=', self.date_from),
@@ -180,7 +276,7 @@ class InsuranceDeclaration(models.Model):
             ('state', '=', 'posted'),
             ('company_id', '=', self.company_id.id),
         ]
-        return self.env['account.move'].search(domain, order='invoice_date, name')
+        return self.env['account.move'].sudo().search(domain, order='invoice_date, name')
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -195,6 +291,31 @@ class InsuranceDeclaration(models.Model):
         for rec in self:
             if rec.date_from and rec.date_to and rec.date_to < rec.date_from:
                 raise ValidationError(_("Date To must be on or after Date From."))
+
+    @api.constrains('policy_id', 'company_id', 'warehouse_id', 'declaration_type')
+    def _check_policy_company_and_warehouse(self):
+        for rec in self:
+            if not rec.policy_id:
+                continue
+            if rec.company_id and rec.company_id not in rec.allowed_company_ids:
+                raise ValidationError(
+                    _("Company '%(company)s' is not covered under policy '%(policy)s'.") % {
+                        'company': rec.company_id.name,
+                        'policy': rec.policy_id.policy_number or rec.policy_id.display_name,
+                    }
+                )
+            if (
+                rec.declaration_type == 'fire_burglary'
+                and rec.policy_id.is_category_fire
+                and rec.warehouse_id
+                and rec.warehouse_id not in rec.allowed_warehouse_ids
+            ):
+                raise ValidationError(
+                    _("Warehouse '%(wh)s' is not selected on policy '%(policy)s'.") % {
+                        'wh': rec.warehouse_id.name,
+                        'policy': rec.policy_id.policy_number or rec.policy_id.display_name,
+                    }
+                )
 
     def action_confirm(self):
         self.state = 'confirmed'

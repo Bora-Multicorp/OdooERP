@@ -4,7 +4,7 @@ import logging
 from datetime import timedelta
 
 from odoo import api, fields, models, _
-from odoo.exceptions import UserError
+from odoo.exceptions import UserError, ValidationError
 
 _logger = logging.getLogger(__name__)
 
@@ -49,6 +49,28 @@ class InsurancePolicy(models.Model):
         help='High-level category automatically derived from the Insurance Type '
              '(e.g. Marine, Fire, GMC). Used for report grouping.',
     )
+    is_category_marine = fields.Boolean(
+        string='Is Marine Category',
+        compute='_compute_category_flags',
+        store=True,
+        help='True strictly when the Insurance Type Category is Marine.',
+    )
+    is_category_fire = fields.Boolean(
+        string='Is Fire Category',
+        compute='_compute_category_flags',
+        store=True,
+        help='True strictly when the Insurance Type Category is Fire.',
+    )
+    additional_company_ids = fields.Many2many(
+        'res.company',
+        'insurance_policy_additional_company_rel',
+        'policy_id',
+        'company_id',
+        string='Additional Company',
+        domain="[('id', '!=', company_id)]",
+        help='Additional companies covered under this policy alongside the main company '
+             '(applicable to Marine and Fire categories).',
+    )
     insurance_company_id = fields.Many2one(
         'insurance.company',
         string='Insurance Company',
@@ -90,6 +112,12 @@ class InsurancePolicy(models.Model):
              'Marine: Sum Insured reduces as goods are shipped out from this warehouse '
              '(excluding same-premises transfers).\n'
              'Fire & Burglary: Balance Sum Insured = Sum Insured minus current stock value here.',
+    )
+    additional_warehouse_id = fields.Many2one(
+        'stock.warehouse',
+        string='Warehouse of additional company',
+        domain="[('company_id', 'in', additional_company_ids)]",
+        help='For Fire policies: the covered warehouse belonging to an Additional Company.',
     )
 
     # ── Original policy limit (manually entered at creation, never auto-changed) ──────────
@@ -845,8 +873,38 @@ class InsurancePolicy(models.Model):
 
     # ── Compute: balance_sum_insured (F&B only) ──────────────────────────────────────────
 
-    @api.depends('initial_sum_insured', 'warehouse_id', 'floater_location_ids',
-                 'is_fire_burglary', 'state', 'policy_type')
+    @api.depends('insurance_category_id', 'insurance_category_id.name', 'insurance_category_id.code')
+    def _compute_category_flags(self):
+        for rec in self:
+            cat = rec.insurance_category_id
+            code = (cat.code or '').strip().upper() if cat else ''
+            name = (cat.name or '').strip().lower() if cat else ''
+            rec.is_category_marine = bool(cat and (code == 'MARINE' or name == 'marine'))
+            rec.is_category_fire = bool(cat and (code == 'FIRE' or name == 'fire'))
+
+    @api.onchange('company_id')
+    def _onchange_company_id_additional(self):
+        if self.company_id and self.company_id in self.additional_company_ids:
+            self.additional_company_ids = [(3, self.company_id.id)]
+
+    @api.onchange('additional_company_ids')
+    def _onchange_additional_company_ids(self):
+        if (
+            self.additional_warehouse_id
+            and self.additional_warehouse_id.company_id not in self.additional_company_ids
+        ):
+            self.additional_warehouse_id = False
+
+    @api.onchange('insurance_type_id', 'policy_type')
+    def _onchange_clear_additional_multicompany(self):
+        if not self.is_category_marine and not self.is_category_fire:
+            self.additional_company_ids = [(5, 0, 0)]
+            self.additional_warehouse_id = False
+        elif not self.is_category_fire or self.policy_type != 'individual':
+            self.additional_warehouse_id = False
+
+    @api.depends('initial_sum_insured', 'warehouse_id', 'additional_warehouse_id',
+                 'floater_location_ids', 'is_fire_burglary', 'state', 'policy_type')
     def _compute_balance_sum_insured(self):
         for rec in self:
             if not rec.is_fire_burglary or rec.state == 'expired':
@@ -864,8 +922,8 @@ class InsurancePolicy(models.Model):
           • When goods worth 50 K are shipped out, inventory drops to 50 K → balance = 1.5 L.
         """
         self.ensure_one()
-        if self.policy_type == 'individual' and self.warehouse_id:
-            warehouses = self.warehouse_id.sudo()
+        if self.policy_type == 'individual' and (self.warehouse_id or self.additional_warehouse_id):
+            warehouses = (self.warehouse_id | self.additional_warehouse_id).sudo()
         elif self.policy_type == 'floater' and self.floater_location_ids:
             warehouses = self.floater_location_ids.sudo()
         else:
@@ -1239,8 +1297,13 @@ class InsurancePolicy(models.Model):
         """Used by declaration reports to get current inventory value."""
         self.ensure_one()
         total = 0.0
-        locations = self.floater_location_ids.sudo() or self.env['stock.warehouse'].sudo().search(
-            [('company_id', '=', self.company_id.id)])
+        if self.policy_type == 'individual' and (self.warehouse_id or self.additional_warehouse_id):
+            locations = (self.warehouse_id | self.additional_warehouse_id).sudo()
+        elif self.policy_type == 'floater' and self.floater_location_ids:
+            locations = self.floater_location_ids.sudo()
+        else:
+            locations = self.env['stock.warehouse'].sudo().search(
+                [('company_id', '=', self.company_id.id)])
         for wh in locations:
             if not wh.lot_stock_id:
                 continue
@@ -1297,3 +1360,22 @@ class InsurancePolicy(models.Model):
                 raise UserError("Sum Insured must be greater than zero.")
             if rec.premium <= 0:
                 raise UserError("Premium must be greater than zero.")
+
+    @api.constrains('company_id', 'additional_company_ids', 'additional_warehouse_id')
+    def _check_additional_company_and_warehouse(self):
+        for rec in self:
+            if rec.company_id and rec.company_id in rec.additional_company_ids:
+                raise ValidationError(
+                    _("Main Company cannot also be selected under Additional Company.")
+                )
+            if rec.additional_warehouse_id:
+                if not rec.additional_company_ids:
+                    raise ValidationError(
+                        _("Please select at least one Additional Company before selecting "
+                          "Warehouse of additional company.")
+                    )
+                if rec.additional_warehouse_id.company_id not in rec.additional_company_ids:
+                    raise ValidationError(
+                        _("Warehouse of additional company '%(wh)s' must belong to one of the "
+                          "selected Additional Companies.") % {'wh': rec.additional_warehouse_id.name}
+                    )
