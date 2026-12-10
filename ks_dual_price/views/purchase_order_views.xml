@@ -25,14 +25,14 @@
                     name="price_unit"
                     string="Unit Price"
                     column_invisible="parent.ks_is_indian_company"
-                    readonly="qty_invoiced != 0 or parent.ks_qty_only_edit"
+                    readonly="qty_invoiced != 0 or ks_is_advance_line or parent.ks_qty_only_edit"
                 />
                 <field
                     name="price_unit_incl"
                     string="Unit Price (Incl. Tax)"
                     optional="show"
                     column_invisible="not parent.ks_is_indian_company"
-                    readonly="qty_invoiced != 0 or parent.ks_qty_only_edit"
+                    readonly="qty_invoiced != 0 or ks_is_advance_line or parent.ks_qty_only_edit"
                 />
             </xpath>
         </field>

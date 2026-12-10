@@ -48,6 +48,8 @@ class PurchaseOrderLine(models.Model):
             return
         self.ks_editing_from_incl = True
         self._set_price_unit_from_incl()
+        if self.product_id and not self.display_type and hasattr(self, 'ks_is_manual_price'):
+            self.ks_is_manual_price = True
 
     def _set_price_unit_from_incl(self):
         taxes = self.taxes_id

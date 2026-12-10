@@ -6,3 +6,4 @@ from . import test_ks_purchase_update_workflow
 from . import test_ks_purchase_cancel_workflow
 from . import test_ks_button_visibility
 from . import test_bill_to_multicompany
+from . import test_ks_purchase_edit_price_preservation
