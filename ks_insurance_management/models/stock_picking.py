@@ -60,7 +60,9 @@ class StockPicking(models.Model):
             ('state', '=', 'active'),
             ('is_fire_burglary', '=', True),
             ('policy_type', '=', 'individual'),
+            '|',
             ('warehouse_id', 'in', warehouse_ids),
+            ('additional_warehouse_id', 'in', warehouse_ids),
             ('tolerance_percent', '>', 0),
         ])
         fb_floater = InsurancePolicy.search([
