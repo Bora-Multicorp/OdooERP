@@ -11,6 +11,7 @@
                 <field name="ks_payment_approved" invisible="1"/>
                 <field name="ks_edit_approved" invisible="1"/>
                 <field name="ks_is_two_level_approval" invisible="1"/>
+                <field name="ks_has_lvl1_approval" invisible="1"/>
                 <field name="ks_lvl1_approved" invisible="1"/>
                 <field name="ks_lvl2_approved" invisible="1"/>
                 <field name="ks_edit_request_user_id" invisible="1"/>
@@ -77,8 +78,9 @@
                      invisible="payment_type != 'outbound' or state != 'pending_approval'">
                     <strong>Confirmation Approval Pending:</strong> This outbound payment is waiting for Banking Authorised Approver confirmation.
                     <br/>
-                    <span class="badge bg-success" invisible="not ks_lvl1_approved">Level 1 Approved</span>
-                    <span class="badge bg-secondary" invisible="ks_lvl1_approved">Level 1 Pending</span>
+                    <span class="badge bg-info" invisible="ks_has_lvl1_approval">Level 1 Bypassed</span>
+                    <span class="badge bg-success" invisible="not ks_has_lvl1_approval or not ks_lvl1_approved">Level 1 Approved</span>
+                    <span class="badge bg-secondary" invisible="not ks_has_lvl1_approval or ks_lvl1_approved">Level 1 Pending</span>
                     <span invisible="not ks_is_two_level_approval">&#160;</span>
                     <span class="badge bg-success" invisible="not ks_lvl2_approved or not ks_is_two_level_approval">Level 2 Approved</span>
                     <span class="badge bg-secondary" invisible="ks_lvl2_approved or not ks_is_two_level_approval">Level 2 Pending</span>
@@ -88,8 +90,9 @@
                      invisible="payment_type != 'outbound' or state != 'edit_pending'">
                     <strong>Edit Approval Pending:</strong> This outbound payment is waiting for edit approval.
                     <br/>
-                    <span class="badge bg-success" invisible="not ks_lvl1_approved">Level 1 Approved</span>
-                    <span class="badge bg-secondary" invisible="ks_lvl1_approved">Level 1 Pending</span>
+                    <span class="badge bg-info" invisible="ks_has_lvl1_approval">Level 1 Bypassed</span>
+                    <span class="badge bg-success" invisible="not ks_has_lvl1_approval or not ks_lvl1_approved">Level 1 Approved</span>
+                    <span class="badge bg-secondary" invisible="not ks_has_lvl1_approval or ks_lvl1_approved">Level 1 Pending</span>
                     <span invisible="not ks_is_two_level_approval">&#160;</span>
                     <span class="badge bg-success" invisible="not ks_lvl2_approved or not ks_is_two_level_approval">Level 2 Approved</span>
                     <span class="badge bg-secondary" invisible="ks_lvl2_approved or not ks_is_two_level_approval">Level 2 Pending</span>
@@ -99,8 +102,9 @@
                      invisible="payment_type != 'outbound' or state != 'cancel_pending'">
                     <strong>Cancellation Approval Pending:</strong> This outbound payment is waiting for cancellation approval.
                     <br/>
-                    <span class="badge bg-success" invisible="not ks_lvl1_approved">Level 1 Approved</span>
-                    <span class="badge bg-secondary" invisible="ks_lvl1_approved">Level 1 Pending</span>
+                    <span class="badge bg-info" invisible="ks_has_lvl1_approval">Level 1 Bypassed</span>
+                    <span class="badge bg-success" invisible="not ks_has_lvl1_approval or not ks_lvl1_approved">Level 1 Approved</span>
+                    <span class="badge bg-secondary" invisible="not ks_has_lvl1_approval or ks_lvl1_approved">Level 1 Pending</span>
                     <span invisible="not ks_is_two_level_approval">&#160;</span>
                     <span class="badge bg-success" invisible="not ks_lvl2_approved or not ks_is_two_level_approval">Level 2 Approved</span>
                     <span class="badge bg-secondary" invisible="ks_lvl2_approved or not ks_is_two_level_approval">Level 2 Pending</span>

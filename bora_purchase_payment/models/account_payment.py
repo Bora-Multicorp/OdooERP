@@ -104,6 +104,10 @@ class AccountPayment(models.Model):
         string='Two Level Approval Active',
         compute='_compute_ks_approval_stage_flags',
     )
+    ks_has_lvl1_approval = fields.Boolean(
+        string='Has Level 1 Approval',
+        compute='_compute_ks_approval_stage_flags',
+    )
     ks_lvl1_approved = fields.Boolean(
         string='Level 1 Approved',
         compute='_compute_ks_approval_stage_flags',
@@ -388,6 +392,7 @@ class AccountPayment(models.Model):
             lvl1_lines = current_lines.filtered(lambda l: l.approver_type == 'approver1')
             lvl2_lines = current_lines.filtered(lambda l: l.approver_type == 'approver2')
             rec.ks_is_two_level_approval = bool(lvl2_lines)
+            rec.ks_has_lvl1_approval = bool(lvl1_lines)
             rec.ks_lvl1_approved = bool(lvl1_lines.filtered(lambda l: l.state == 'approved'))
             rec.ks_lvl2_approved = bool(lvl2_lines.filtered(lambda l: l.state == 'approved'))
 
@@ -580,12 +585,18 @@ class AccountPayment(models.Model):
         self.with_context(skip_payment_edit_approval=True).write(write_vals)
 
         req_label = dict(self._fields['ks_active_request_type'].selection).get(request_type, request_type)
-        lvl1_names = ', '.join(approver1_users.mapped('name'))
-        msg = _('Payment <b>%s</b> request submitted by <b>%s</b>. Level 1 Approver(s): <b>%s</b>.') % (
-            req_label, self.env.user.name, lvl1_names
-        )
-        if approver2_users:
-            msg += _(' Level 2 Approver(s): <b>%s</b>.') % ', '.join(approver2_users.mapped('name'))
+        if approver1_users:
+            lvl1_names = ', '.join(approver1_users.mapped('name'))
+            msg = _('Payment <b>%s</b> request submitted by <b>%s</b>. Level 1 Approver(s): <b>%s</b>.') % (
+                req_label, self.env.user.name, lvl1_names
+            )
+            if approver2_users:
+                msg += _(' Level 2 Approver(s): <b>%s</b>.') % ', '.join(approver2_users.mapped('name'))
+        else:
+            lvl2_names = ', '.join(approver2_users.mapped('name'))
+            msg = _('Payment <b>%s</b> request submitted by <b>%s</b> (Level 1 bypassed). Level 2 Approver(s): <b>%s</b>.') % (
+                req_label, self.env.user.name, lvl2_names
+            )
         if reason:
             msg += _('<br/>Reason: %s') % reason
         self.message_post(
@@ -851,11 +862,13 @@ class AccountPayment(models.Model):
             ))
 
         if my_line.approver_type == 'approver2':
-            approver1_done = self.approval_line_ids.filtered(
-                lambda l: l.is_current and l.approver_type == 'approver1' and l.state == 'approved'
+            has_lvl1_lines = self.approval_line_ids.filtered(
+                lambda l: l.is_current and l.approver_type == 'approver1' and l.state != 'cancelled'
             )
-            if not approver1_done:
-                raise UserError(_('Level 1 Approver must approve before Level 2 Approver can approve.'))
+            if has_lvl1_lines:
+                approver1_done = has_lvl1_lines.filtered(lambda l: l.state == 'approved')
+                if not approver1_done:
+                    raise UserError(_('Level 1 Approver must approve before Level 2 Approver can approve.'))
 
         now = fields.Datetime.now()
         my_line.write({

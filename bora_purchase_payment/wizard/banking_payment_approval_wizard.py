@@ -58,6 +58,10 @@ class BankingPaymentApprovalWizard(models.TransientModel):
         ('specific', 'Specific User'),
         ('all', 'All'),
     ], string='Level 1 Selection', required=True, default='specific')
+    bypass_approver_1 = fields.Selection([
+        ('true', 'True'),
+        ('false', 'False'),
+    ], string='By pass approver level 1', required=True, default='true')
     approver_1_id = fields.Many2one(
         'res.users',
         string='Level 1 Approver',
@@ -126,23 +130,30 @@ class BankingPaymentApprovalWizard(models.TransientModel):
                 res['approver_1_id'] = lvl1_lines[0].user_id.id
 
             if config.is_two_way_approval():
+                res['bypass_approver_1'] = 'false' if lvl1_lines else 'true'
                 if len(lvl2_lines) > 1:
                     res['approver_2_selection'] = 'all'
                 elif len(lvl2_lines) == 1:
                     res['approver_2_selection'] = 'specific'
                     res['approver_2_id'] = lvl2_lines[0].user_id.id
+            else:
+                res['bypass_approver_1'] = 'false'
 
             if request_type == 'edit' and payment.ks_edit_request_reason:
                 res['reason'] = payment.ks_edit_request_reason
             elif request_type == 'cancel' and payment.ks_cancel_request_reason:
                 res['reason'] = payment.ks_cancel_request_reason
         else:
-            if len(lvl1_users) == 1:
-                res['approver_1_selection'] = 'specific'
-                res['approver_1_id'] = lvl1_users[0].id
-            if config.is_two_way_approval() and len(lvl2_users) == 1:
-                res['approver_2_selection'] = 'specific'
-                res['approver_2_id'] = lvl2_users[0].id
+            if config.is_two_way_approval():
+                res['bypass_approver_1'] = 'true'
+                if len(lvl2_users) == 1:
+                    res['approver_2_selection'] = 'specific'
+                    res['approver_2_id'] = lvl2_users[0].id
+            else:
+                res['bypass_approver_1'] = 'false'
+                if len(lvl1_users) == 1:
+                    res['approver_1_selection'] = 'specific'
+                    res['approver_1_id'] = lvl1_users[0].id
 
         return res
 
@@ -164,13 +175,15 @@ class BankingPaymentApprovalWizard(models.TransientModel):
         'available_approver_1_ids', 'available_approver_2_ids',
         'approver_1_selection', 'approver_1_id',
         'approver_2_selection', 'approver_2_id',
-        'pm1_already_approved',
+        'pm1_already_approved', 'ks_approval_mode', 'bypass_approver_1',
     )
     def _compute_filtered_approvers(self):
         for wiz in self:
+            bypass_lvl1 = wiz.ks_approval_mode == 'two_way' and wiz.bypass_approver_1 == 'true'
             avail1 = wiz.available_approver_1_ids
             if (
-                not wiz.pm1_already_approved
+                not bypass_lvl1
+                and not wiz.pm1_already_approved
                 and wiz.approver_2_selection == 'specific'
                 and wiz.approver_2_id
                 and len(avail1 - wiz.approver_2_id) > 0
@@ -181,7 +194,8 @@ class BankingPaymentApprovalWizard(models.TransientModel):
 
             avail2 = wiz.available_approver_2_ids
             if (
-                wiz.approver_1_selection == 'specific'
+                not bypass_lvl1
+                and wiz.approver_1_selection == 'specific'
                 and wiz.approver_1_id
                 and len(avail2 - wiz.approver_1_id) > 0
             ):
@@ -189,7 +203,10 @@ class BankingPaymentApprovalWizard(models.TransientModel):
             else:
                 wiz.filtered_approver_2_ids = avail2
 
-    @api.depends('payment_id', 'request_type', 'ks_approval_mode', 'is_update_mode', 'pm1_already_approved')
+    @api.depends(
+        'payment_id', 'request_type', 'ks_approval_mode',
+        'is_update_mode', 'pm1_already_approved', 'bypass_approver_1',
+    )
     def _compute_approval_info(self):
         titles = {
             'confirm': _('Banking Payment Confirmation Approval'),
@@ -212,11 +229,13 @@ class BankingPaymentApprovalWizard(models.TransientModel):
                 )
             title = titles.get(wiz.request_type, _('Banking Payment Approval'))
             desc = descriptions.get(wiz.request_type, '')
-            mode_note = (
-                _('Two Level Approval: Level 1 must approve before Level 2 is notified.')
-                if wiz.ks_approval_mode == 'two_way'
-                else _('Single Level Approval: Only Level 1 approval is required.')
-            )
+            if wiz.ks_approval_mode == 'two_way':
+                if wiz.bypass_approver_1 == 'true':
+                    mode_note = _('Two Level Approval (Level 1 Bypassed): Only Level 2 approval is required.')
+                else:
+                    mode_note = _('Two Level Approval: Level 1 must approve before Level 2 is notified.')
+            else:
+                mode_note = _('Single Level Approval: Only Level 1 approval is required.')
             html += (
                 '<div class="alert alert-info mb-2" role="alert">'
                 '<h6 class="mb-1"><strong>%s</strong></h6>'
@@ -231,6 +250,31 @@ class BankingPaymentApprovalWizard(models.TransientModel):
                 _('Select a specific approver from the list or choose "All" to notify everyone in that level.'),
             )
             wiz.approval_info = html
+
+    @api.onchange('bypass_approver_1')
+    def _onchange_bypass_approver_1(self):
+        if self.bypass_approver_1 == 'true':
+            self.approver_1_id = False
+            if (
+                self.approver_2_selection == 'specific'
+                and not self.approver_2_id
+                and len(self.filtered_approver_2_ids) == 1
+            ):
+                self.approver_2_id = self.filtered_approver_2_ids[0]
+        else:
+            if (
+                self.approver_1_selection == 'specific'
+                and not self.approver_1_id
+                and len(self.filtered_approver_1_ids) == 1
+            ):
+                self.approver_1_id = self.filtered_approver_1_ids[0]
+            if (
+                self.approver_1_selection == 'specific'
+                and self.approver_1_id
+                and self.approver_2_id == self.approver_1_id
+                and len(self.available_approver_2_ids - self.approver_1_id) > 0
+            ):
+                self.approver_2_id = False
 
     @api.onchange('approver_1_selection')
     def _onchange_approver_1_selection(self):
@@ -276,21 +320,29 @@ class BankingPaymentApprovalWizard(models.TransientModel):
         if self.request_type in ('edit', 'cancel') and not (self.reason or '').strip():
             raise UserError(_('Reason is required for %s approval requests.') % self.request_type)
 
-        # Resolve Level 1 approvers
-        avail_1 = config.get_approvers_for_request(self.request_type, level=1)
-        if not avail_1:
-            raise UserError(_(
-                'No Level 1 approvers configured for %s requests in Banking Authorised Approvers.'
-            ) % self.request_type)
+        bypass_lvl1 = (
+            config.is_two_way_approval()
+            and self.bypass_approver_1 == 'true'
+            and not self.pm1_already_approved
+        )
 
-        if self.approver_1_selection == 'all':
-            approver1_users = avail_1
-        else:
-            if not self.approver_1_id:
-                raise UserError(_('Please select a Level 1 Approver or choose "All".'))
-            if self.approver_1_id not in avail_1:
-                raise UserError(_('Selected Level 1 Approver is not in the configured approver list.'))
-            approver1_users = self.approver_1_id
+        # Resolve Level 1 approvers (unless bypassed in Two Level mode)
+        approver1_users = self.env['res.users']
+        if not bypass_lvl1:
+            avail_1 = config.get_approvers_for_request(self.request_type, level=1)
+            if not avail_1:
+                raise UserError(_(
+                    'No Level 1 approvers configured for %s requests in Banking Authorised Approvers.'
+                ) % self.request_type)
+
+            if self.approver_1_selection == 'all':
+                approver1_users = avail_1
+            else:
+                if not self.approver_1_id:
+                    raise UserError(_('Please select a Level 1 Approver or choose "All".'))
+                if self.approver_1_id not in avail_1:
+                    raise UserError(_('Selected Level 1 Approver is not in the configured approver list.'))
+                approver1_users = self.approver_1_id
 
         # Resolve Level 2 approvers (if Two Level mode)
         approver2_users = self.env['res.users']
@@ -308,7 +360,8 @@ class BankingPaymentApprovalWizard(models.TransientModel):
                 if self.approver_2_id not in avail_2:
                     raise UserError(_('Selected Level 2 Approver is not in the configured approver list.'))
                 if (
-                    self.approver_1_selection == 'specific'
+                    not bypass_lvl1
+                    and self.approver_1_selection == 'specific'
                     and self.approver_1_id == self.approver_2_id
                     and len(avail_2 - self.approver_1_id) > 0
                 ):
