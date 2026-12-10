@@ -50,24 +50,38 @@ class ResPartnerBank(models.Model):
             if bank.ks_trust_state != 'pending':
                 bank.ks_can_approve_trust = False
                 continue
-            approvers = bank._get_global_banking_approvers()
+            approvers = bank._get_global_banking_level2_approvers()
             if approvers:
                 bank.ks_can_approve_trust = current_user in approvers
             else:
                 bank.ks_can_approve_trust = bank._user_can_trust()
 
-    def _get_global_banking_approvers(self):
-        """Return active internal approvers from Global Banking Approval Configuration."""
+    def _get_global_banking_config(self):
+        """Return matching active Global Banking Approval Configuration, if available."""
         self.ensure_one()
         if 'banking.approval.config' not in self.env:
-            return self.env['res.users']
+            return None
         Config = self.env['banking.approval.config'].sudo()
         config = Config.search([('active', '=', True), ('company_ids', '=', False)], limit=1)
         if not config:
             config = Config.get_config(company_id=self.company_id or self.env.company)
+        return config
+
+    def _get_global_banking_approvers(self):
+        """Return active internal approvers from Global Banking Approval Configuration."""
+        config = self._get_global_banking_config()
         if not config:
             return self.env['res.users']
         return config.get_all_approvers().filtered(lambda u: u.active and not u.share)
+
+    def _get_global_banking_level2_approvers(self):
+        """Return active internal Level 2 approvers from Global Banking Approval Configuration."""
+        config = self._get_global_banking_config()
+        if not config:
+            return self.env['res.users']
+        return config.get_approvers_for_request('confirm', level=2).filtered(
+            lambda u: u.active and not u.share
+        )
 
     def _is_company_own_bank_account(self):
         """Return True when this bank account belongs to one of the DB's own companies/journals."""
@@ -78,14 +92,18 @@ class ResPartnerBank(models.Model):
             return True
         return False
 
-    def _schedule_bank_todo_activities(self, summary, note):
-        """Schedule To-Do activities on res.partner.bank for all Global Banking Approval users."""
+    def _schedule_bank_todo_activities(self, summary, note, level2_only=False):
+        """Schedule To-Do activities on res.partner.bank for Global Banking Approval users."""
         todo_type = self.env.ref('mail.mail_activity_data_todo', raise_if_not_found=False)
         today = fields.Date.context_today(self)
         for bank in self:
             if not bank.partner_id:
                 continue
-            approvers = bank._get_global_banking_approvers()
+            approvers = (
+                bank._get_global_banking_level2_approvers()
+                if level2_only
+                else bank._get_global_banking_approvers()
+            )
             if not approvers:
                 continue
             bank_sudo = bank.sudo()
@@ -109,10 +127,12 @@ class ResPartnerBank(models.Model):
         self._schedule_bank_todo_activities(BANK_VERIFICATION_SUMMARY, BANK_VERIFICATION_NOTE)
 
     def _schedule_bank_trust_approval_activities(self):
-        """Schedule Trust Approval To-Do activities and notifications on res.partner.bank."""
-        self._schedule_bank_todo_activities(BANK_TRUST_APPROVAL_SUMMARY, BANK_TRUST_APPROVAL_NOTE)
+        """Schedule Trust Approval To-Do activities and notifications on res.partner.bank for Level 2 approvers."""
+        self._schedule_bank_todo_activities(
+            BANK_TRUST_APPROVAL_SUMMARY, BANK_TRUST_APPROVAL_NOTE, level2_only=True
+        )
         for bank in self:
-            approvers = bank._get_global_banking_approvers()
+            approvers = bank._get_global_banking_level2_approvers()
             for user in approvers:
                 self.env['bus.bus']._sendone(
                     user.partner_id,
@@ -261,7 +281,7 @@ class ResPartnerBank(models.Model):
                     vendor_banks._schedule_bank_trust_approval_activities()
                     for bank in vendor_banks:
                         bank.sudo().message_post(
-                            body=_('Trust approval requested by <b>%s</b>. Waiting for Global Banking Approval.') % self.env.user.name,
+                            body=_('Trust approval requested by <b>%s</b>. Waiting for Level 2 Global Banking Approval.') % self.env.user.name,
                             subtype_xmlid='mail.mt_note',
                         )
             else:
@@ -279,14 +299,14 @@ class ResPartnerBank(models.Model):
         return res
 
     def action_approve_bank_trust(self):
-        """Approve a pending bank account trust request; any one Global Banking Approver can approve."""
+        """Approve a pending bank account trust request; any Level 2 Global Banking Approver can approve."""
         for bank in self:
             if bank.ks_trust_state != 'pending':
                 raise UserError(_('Only bank accounts in Pending Approval state can be approved.'))
-            approvers = bank._get_global_banking_approvers()
+            approvers = bank._get_global_banking_level2_approvers()
             if approvers:
                 if self.env.user not in approvers:
-                    raise UserError(_('You are not an authorised Global Banking Approver.'))
+                    raise UserError(_('You are not an authorised Level 2 Global Banking Approver.'))
             elif not bank._user_can_trust():
                 raise UserError(_('You do not have permission to approve this bank account.'))
 
@@ -309,10 +329,10 @@ class ResPartnerBank(models.Model):
         for bank in self:
             if bank.ks_trust_state != 'pending':
                 raise UserError(_('Only bank accounts in Pending Approval state can be rejected.'))
-            approvers = bank._get_global_banking_approvers()
+            approvers = bank._get_global_banking_level2_approvers()
             if approvers:
                 if self.env.user not in approvers:
-                    raise UserError(_('You are not an authorised Global Banking Approver.'))
+                    raise UserError(_('You are not an authorised Level 2 Global Banking Approver.'))
             elif not bank._user_can_trust():
                 raise UserError(_('You do not have permission to reject this bank account.'))
 

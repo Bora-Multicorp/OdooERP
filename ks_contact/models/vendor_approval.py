@@ -155,12 +155,12 @@ class ContactKYCApproval(models.Model):
 
     @api.model
     def _schedule_ifsc_not_found_activities(self, partner, bank_name, acc_number, ifsc):
-        """Notify all Global Banking Approval users with a To-Do activity on res.partner."""
+        """Notify Level 2 Global Banking Approval users with a To-Do activity on res.partner."""
         if not partner:
             return
         approvers = self.env['res.partner.bank'].sudo().new({
             'partner_id': partner.id,
-        })._get_global_banking_approvers()
+        })._get_global_banking_level2_approvers()
         if not approvers:
             return
         todo_type = self.env.ref('mail.mail_activity_data_todo', raise_if_not_found=False)
