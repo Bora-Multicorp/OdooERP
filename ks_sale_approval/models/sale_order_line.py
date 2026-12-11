@@ -163,7 +163,10 @@ class SaleOrderLine(models.Model):
         # Block normal users from changing tax_id on confirmed/locked orders
         if 'tax_id' in values:
             for line in self:
-                if not line.order_id or not line.order_id.locked:
+                if not line.order_id or (
+                    not line.order_id.locked
+                    and line.order_id.state not in ('approval_pending', 'cancel_pending', 'edit_pending', 'sale')
+                ):
                     continue
                 if line.order_id._is_admin_user():
                     continue

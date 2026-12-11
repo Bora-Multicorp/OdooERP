@@ -225,7 +225,7 @@ class TestKsSaleApprovalWorkflow(KsSaleApprovalCommon):
         wizard.action_confirm_request()
 
         self.assertEqual(order.state, 'approval_pending')
-        self.assertTrue(order.locked, "Order should be locked while approval_pending")
+        self.assertFalse(order.locked, "Order should not be locked while approval_pending")
 
         reason_wizard = self.env['ks.sale.approval.reason.wizard'].with_user(self.pm1_user_1).create({
             'ks_sale_order_id': order.id,
@@ -235,7 +235,46 @@ class TestKsSaleApprovalWorkflow(KsSaleApprovalCommon):
         reason_wizard.action_submit()
 
         self.assertEqual(order.state, 'sale')
+        self.assertFalse(order.locked, "Order should remain unlocked after confirmation")
         self.assertTrue(order.picking_ids, "Delivery order should be created after approval confirmation")
+        self.assertEqual(len(order.picking_ids), 1)
+
+    def test_12_prelocked_order_unlocks_on_approval_and_creates_delivery(self):
+        """Test: Pre-locked order in approval_pending is unlocked on approval and creates delivery"""
+        consu_product = self.env['product.product'].create({
+            'name': 'Storable Prelocked Product',
+            'type': 'consu',
+            'is_storable': True,
+            'sale_ok': True,
+            'list_price': 100.0,
+        })
+        order = self.env['sale.order'].with_user(self.normal_user).with_company(self.company).create({
+            'partner_id': self.customer.id,
+            'company_id': self.company.id,
+            'order_line': [(0, 0, {
+                'product_id': consu_product.id,
+                'product_uom_qty': 2.0,
+                'price_unit': 100.0,
+            })],
+        })
+
+        wizard = self.env['ks.sale.approval.request.wizard'].with_user(self.normal_user).create({
+            'ks_sale_order_id': order.id,
+            'ks_approver1_user': self.pm1_user_1.id,
+        })
+        wizard.action_confirm_request()
+        order.action_lock()
+        self.assertTrue(order.locked)
+
+        reason_wizard = self.env['ks.sale.approval.reason.wizard'].with_user(self.pm1_user_1).create({
+            'ks_sale_order_id': order.id,
+            'ks_action_type': 'approve_confirm',
+            'ks_reason': 'ok',
+        })
+        reason_wizard.action_submit()
+
+        self.assertEqual(order.state, 'sale')
+        self.assertFalse(order.locked)
         self.assertEqual(len(order.picking_ids), 1)
 
 
