@@ -798,6 +798,12 @@ class SaleOrder(models.Model):
         if self.partner_id not in self.message_partner_ids:
             self.message_subscribe([self.partner_id.id])
 
+        # Unlock before _action_confirm() if locked during approval_pending,
+        # because sale_stock's _action_launch_stock_rule() skips locked orders
+        # and would not create stock moves or delivery pickings.
+        if self.locked:
+            self.action_unlock()
+
         # Prepare confirmation values
         confirmation_values = self._prepare_confirmation_values()
         self.write(confirmation_values)

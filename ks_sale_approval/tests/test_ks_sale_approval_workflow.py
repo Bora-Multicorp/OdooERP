@@ -199,4 +199,44 @@ class TestKsSaleApprovalWorkflow(KsSaleApprovalCommon):
         
         self.assertFalse(wizard.ks_show_approver2, "PM2 should be hidden in single approval mode")
 
+    def test_11_approval_confirmation_creates_delivery_order(self):
+        """Test: Approval confirmation unlocks SO before _action_confirm so delivery order is created"""
+        consu_product = self.env['product.product'].create({
+            'name': 'Storable Delivery Product',
+            'type': 'consu',
+            'is_storable': True,
+            'sale_ok': True,
+            'list_price': 100.0,
+        })
+        order = self.env['sale.order'].with_user(self.normal_user).with_company(self.company).create({
+            'partner_id': self.customer.id,
+            'company_id': self.company.id,
+            'order_line': [(0, 0, {
+                'product_id': consu_product.id,
+                'product_uom_qty': 2.0,
+                'price_unit': 100.0,
+            })],
+        })
+
+        wizard = self.env['ks.sale.approval.request.wizard'].with_user(self.normal_user).create({
+            'ks_sale_order_id': order.id,
+            'ks_approver1_user': self.pm1_user_1.id,
+        })
+        wizard.action_confirm_request()
+
+        self.assertEqual(order.state, 'approval_pending')
+        self.assertTrue(order.locked, "Order should be locked while approval_pending")
+
+        reason_wizard = self.env['ks.sale.approval.reason.wizard'].with_user(self.pm1_user_1).create({
+            'ks_sale_order_id': order.id,
+            'ks_action_type': 'approve_confirm',
+            'ks_reason': 'ok',
+        })
+        reason_wizard.action_submit()
+
+        self.assertEqual(order.state, 'sale')
+        self.assertTrue(order.picking_ids, "Delivery order should be created after approval confirmation")
+        self.assertEqual(len(order.picking_ids), 1)
+
+
 
