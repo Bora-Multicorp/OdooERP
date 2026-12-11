@@ -734,12 +734,13 @@ class SaleOrder(models.Model):
 
         # Non-blocking KYC warning for overseas customers with incomplete KYC.
         # The order is already confirmed at this point — this is informational only.
-        incomplete_kyc_orders = self._ks_get_overseas_kyc_incomplete_partners()
+        incomplete_kyc_orders = orders_to_check._ks_get_overseas_kyc_incomplete_partners()
         if incomplete_kyc_orders:
             partner_names = ', '.join(
                 incomplete_kyc_orders.mapped('partner_id.name')
             )
             order_refs = ', '.join(incomplete_kyc_orders.mapped('name'))
+            next_action = result if isinstance(result, dict) else {'type': 'ir.actions.act_window_close'}
             return {
                 'type': 'ir.actions.client',
                 'tag': 'display_notification',
@@ -753,7 +754,7 @@ class SaleOrder(models.Model):
                     ) % (order_refs, partner_names),
                     'type': 'warning',
                     'sticky': True,
-                    'next': result,
+                    'next': next_action,
                 },
             }
 

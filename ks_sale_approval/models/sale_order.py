@@ -491,6 +491,10 @@ class SaleOrder(models.Model):
 
     # ===== Override Confirm Action =====
 
+    def _should_be_locked(self):
+        """Never auto-lock Sale Orders on confirmation."""
+        return False
+
     def _confirmation_error_message(self):
         """Standard confirmation error message check."""
         return super()._confirmation_error_message()
@@ -664,8 +668,6 @@ class SaleOrder(models.Model):
             'ks_confirm_pm1_approved': False,
             'ks_confirm_pm2_approved': False,
         })
-        # Lock the SO immediately so it cannot be edited while awaiting approval
-        self.action_lock()
 
         # Determine approval message based on mode
         if config.is_dual_approval():
@@ -824,10 +826,6 @@ class SaleOrder(models.Model):
             # Call the stock shortage check - it will verify state == 'sale' internally
             self._ks_check_and_notify_stock_shortage_on_confirm()
 
-        # Lock if needed
-        if self._should_be_locked():
-            self.action_lock()
-
         config = self._get_approval_config()
         if config.is_dual_approval():
             pm1_name = self.ks_confirm_pm1_id.name if self.ks_confirm_pm1_id else ''
@@ -887,8 +885,9 @@ class SaleOrder(models.Model):
         if self.ks_confirm_pm2_id and current_user != self.ks_confirm_pm2_id:
             self._mark_activity_done(self.ks_confirm_pm2_id, feedback=_("Request rejected by %s") % current_user.name)
 
-        # Reset to draft state and unlock so it can be edited again
-        self.action_unlock()
+        # Reset to draft state and unlock if previously locked
+        if self.locked:
+            self.action_unlock()
         self.write({
             'state': 'draft',
             'ks_confirm_pm1_id': False,
@@ -924,7 +923,7 @@ class SaleOrder(models.Model):
 
         if changing_protected:
             for order in self:
-                if not order.locked:
+                if not order.locked and order.state not in ('approval_pending', 'cancel_pending', 'edit_pending', 'sale'):
                     continue
                 if order._is_admin_user():
                     continue
@@ -1047,8 +1046,9 @@ class SaleOrder(models.Model):
             feedback=_("Approval request cancelled by %s") % self.env.user.name,
         )
 
-        # Unlock so the SO can be edited again after withdrawal
-        self.action_unlock()
+        # Unlock if previously locked so the SO can be edited again after withdrawal
+        if self.locked:
+            self.action_unlock()
         self.write({
             'state': 'draft',
             'ks_confirm_pm1_id': False,
@@ -1514,8 +1514,9 @@ class SaleOrder(models.Model):
             if self.ks_edit_pm2_id:
                 self._mark_activity_done(self.ks_edit_pm2_id,
                                          feedback=_("Approval completed - Edit permission granted"))
-            # Both approved - unlock the SO so the requester can edit
-            self.action_unlock()
+            # Both approved - unlock if previously locked so the requester can edit
+            if self.locked:
+                self.action_unlock()
             self.write({
                 'state': 'sale',
                 'ks_edit_approved': True,
@@ -1644,15 +1645,12 @@ class SaleOrder(models.Model):
             'ks_edit_pm2_approved': False,
         })
 
-        # Re-lock the SO after edit is complete
-        self.action_lock()
-
         # Trigger recomputation of ks_can_edit_price on order lines
         if self.order_line:
             self.order_line._compute_ks_can_edit_price()
 
         self.message_post(
-            body=_("Edit completed by %s. Sale Order is now locked.") % self.env.user.name,
+            body=_("Edit completed by %s.") % self.env.user.name,
             message_type='notification',
             subtype_xmlid='mail.mt_note',
         )
