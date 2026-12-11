@@ -1318,13 +1318,23 @@ class InsurancePolicy(models.Model):
         return total
 
     def action_view_declarations(self):
+        self.ensure_one()
+        if not self.is_category_fire and not self.is_category_marine:
+            raise UserError(
+                _("Declarations are only allowed for policies under the Fire or Marine category.")
+            )
+        allowed_type = 'fire_burglary' if self.is_category_fire else 'marine'
         return {
             'type': 'ir.actions.act_window',
             'name': 'Declarations',
             'res_model': 'insurance.declaration',
             'view_mode': 'list,form',
             'domain': [('policy_id', '=', self.id)],
-            'context': {'default_policy_id': self.id},
+            'context': {
+                'default_policy_id': self.id,
+                'default_declaration_type': allowed_type,
+                'default_company_id': self.company_id.id,
+            },
         }
 
     # ── Constraints ──────────────────────────────────────────────────────────────────────

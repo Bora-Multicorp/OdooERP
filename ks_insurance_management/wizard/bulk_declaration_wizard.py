@@ -61,9 +61,9 @@ class BulkDeclarationWizard(models.TransientModel):
                     ('state', '=', 'active'),
                 ]
                 if dtype == 'marine':
-                    domain.append(('is_marine', '=', True))
+                    domain.append(('is_category_marine', '=', True))
                 else:
-                    domain.append(('is_fire_burglary', '=', True))
+                    domain.append(('is_category_fire', '=', True))
                 policies = self.env['insurance.policy'].search(domain)
                 for policy in policies:
                     existing = self.env['insurance.declaration'].search([
@@ -85,7 +85,10 @@ class BulkDeclarationWizard(models.TransientModel):
                             decl._compute_marine_sales()
                         elif dtype == 'fire_burglary':
                             if policy.floater_location_ids:
-                                decl.warehouse_id = policy.floater_location_ids[0]
+                                matching_wh = policy.floater_location_ids.filtered(
+                                    lambda w: w.company_id == company
+                                )
+                                decl.warehouse_id = matching_wh[0] if matching_wh else policy.floater_location_ids[0]
                             elif (
                                 policy.is_category_fire
                                 and policy.additional_warehouse_id

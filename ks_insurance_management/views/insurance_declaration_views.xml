@@ -18,13 +18,22 @@
         </header>
         <sheet>
           <field name="allowed_company_ids" invisible="1"/>
+          <field name="is_company_selectable" invisible="1"/>
           <field name="allowed_warehouse_ids" invisible="1"/>
           <div class="oe_title"><h1><field name="name" readonly="1"/></h1></div>
           <group>
             <group string="Declaration Details">
-              <field name="policy_id"/><field name="insurance_type_id" readonly="1"/>
-              <field name="declaration_type"/>
-              <field name="company_id" domain="[('id', 'in', allowed_company_ids)]"/>
+              <field name="policy_id"
+                     domain="['|', ('is_category_fire', '=', True), ('is_category_marine', '=', True)]"/>
+              <field name="insurance_type_id" readonly="1"/>
+              <field name="declaration_type"
+                     readonly="policy_id"
+                     force_save="1"/>
+              <field name="company_id"
+                     domain="[('id', 'in', allowed_company_ids)]"
+                     readonly="not is_company_selectable or state != 'draft'"
+                     force_save="1"
+                     options="{'no_create': True}"/>
               <field name="date_from"/><field name="date_to"/>
             </group>
             <group string="Amount Details">

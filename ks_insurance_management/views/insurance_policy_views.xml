@@ -59,7 +59,7 @@
           <div class="oe_button_box" name="button_box">
             <button class="oe_stat_button" type="object"
                     name="action_view_declarations" icon="fa-file-text"
-                    invisible="not id">
+                    invisible="not id or (not is_category_marine and not is_category_fire)">
               <field name="declaration_ids" widget="statinfo" string="Declarations"/>
             </button>
             <button class="oe_stat_button" type="object"
@@ -129,7 +129,7 @@
                    readonly="state != 'draft'"/>
           </group>
           <notebook>
-            <page string="Declarations">
+            <page string="Declarations" invisible="not is_category_marine and not is_category_fire">
               <field name="declaration_ids" readonly="1">
                 <list>
                   <field name="name"/><field name="declaration_type"/>
