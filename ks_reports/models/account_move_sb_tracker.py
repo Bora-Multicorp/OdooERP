@@ -21,8 +21,7 @@ class AccountMove(models.Model):
                 continue
             tracker_model = self.env['sb.tracker']
             tracker = tracker_model.search([('invoice_id', '=', move.id)], limit=1)
-            bank_id = getattr(move, 'ks_bank_id', None)
-            ad_code = bank_id and getattr(bank_id, 'bank_ad_code', None) or ''
+            bank_id, ad_code = tracker_model._extract_bank_and_ad_code(move)
             if tracker:
                 tracker._update_from_invoice(move)
             else:
@@ -32,8 +31,8 @@ class AccountMove(models.Model):
                     'invoice_id': move.id,
                     'invoice_date': move.invoice_date,
                     'forex_amount': move.amount_total or 0.0,
-                    'bank_id': bank_id.id if bank_id else False,
-                    'ad_code': ad_code or '',
+                    'bank_id': bank_id,
+                    'ad_code': ad_code,
                 }
                 tracker_model.create(vals)
 

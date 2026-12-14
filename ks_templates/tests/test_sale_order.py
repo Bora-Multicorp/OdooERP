@@ -84,6 +84,34 @@ class TestSaleOrder(KsTemplatesCommon):
         for key, value in bank_info.items():
             self.assertIsInstance(value, str)
 
+    def test_get_company_bank_info_with_partner_bank(self):
+        """Test get_company_bank_info reads res.partner.bank and linked res.bank fields."""
+        if 'ks_bank_id' not in self.sale_order._fields:
+            return
+        bank = self.env['res.bank'].create({
+            'name': 'ABUDHABI COMML.BANK',
+            'bic': 'ADCBAEAA',
+            'city': 'Dubai',
+            'ifsc_code': 'ADCB0001',
+            'swift_code': 'ADCBAEAA',
+            'bank_ad_code': 'AD-123',
+            'branch': 'Main Branch',
+        })
+        partner_bank = self.env['res.partner.bank'].create({
+            'acc_number': '13859754920002',
+            'bank_id': bank.id,
+            'partner_id': self.company.partner_id.id,
+        })
+        self.sale_order.ks_bank_id = partner_bank.id
+        bank_info = self.sale_order.get_company_bank_info()
+        self.assertEqual(bank_info['bank_name'], 'ABUDHABI COMML.BANK')
+        self.assertEqual(bank_info['acc_number'], '13859754920002')
+        self.assertEqual(bank_info['swift_code'], 'ADCBAEAA')
+        self.assertEqual(bank_info['ifsc_code'], 'ADCB0001')
+        self.assertEqual(bank_info['ad_code'], 'AD-123')
+        self.assertEqual(bank_info['branch'], 'Main Branch')
+        self.assertEqual(bank_info['city'], 'Dubai')
+
     def test_get_company_iban(self):
         """Test get_company_iban method"""
         iban = self.sale_order.get_company_iban()

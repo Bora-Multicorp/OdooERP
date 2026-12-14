@@ -32,7 +32,7 @@
                 <t t-set="total_igst" t-value="gst_info['total_igst']"/>
                 <t t-set="total_tax_amt" t-value="total_cgst + total_sgst + total_igst"/>
                 <t t-set="is_igst_only" t-value="total_igst > 0 and total_cgst == 0 and total_sgst == 0"/>
-                <t t-set="inv_bank" t-value="doc.ks_bank_id"/>
+                <t t-set="inv_bank_info" t-value="doc.get_company_bank_info()"/>
                 <t t-set="inr_currency" t-value="doc.currency_id"/>
 
                 <table style="width:100%; border-collapse:collapse; border-color:white;">
@@ -412,13 +412,13 @@
                         </td>
                         <td style="vertical-align:top; padding:6px; border:1px solid #000;" colspan="4">
                             <p style="font-weight:bold; margin:0 0 4px 0;">Company's Bank Details</p>
-                            <span><strong>Bank Name:</strong> <t t-esc="inv_bank.name if inv_bank else ''"/></span><br/>
-                            <span><strong>A/c No.:</strong> <t t-esc="inv_bank.bic if inv_bank else ''"/></span><br/>
+                            <span><strong>Bank Name:</strong> <t t-esc="inv_bank_info['bank_name']"/></span><br/>
+                            <span><strong>A/c No.:</strong> <t t-esc="inv_bank_info['acc_number']"/></span><br/>
                             <span><strong>Branch &amp; IFS Code:</strong>
-                                <t t-esc="inv_bank.city if inv_bank else ''"/>
-                                <t t-if="inv_bank and inv_bank.ifsc_code"> (<t t-esc="inv_bank.ifsc_code"/>)</t>
+                                <t t-esc="inv_bank_info['city']"/>
+                                <t t-if="inv_bank_info['ifsc_code']"> (<t t-esc="inv_bank_info['ifsc_code']"/>)</t>
                             </span><br/>
-                            <span><strong>SWIFT Code:</strong> <t t-esc="(inv_bank.swift_code or inv_bank.bic) if inv_bank else ''"/></span>
+                            <span><strong>SWIFT Code:</strong> <t t-esc="inv_bank_info['swift_code']"/></span>
                             <div style="border-top:1px solid #000; margin-top:20px;"/>
                             <t t-set="company_stamp" t-value="(doc and doc.company_id and (doc.company_id.effective_stamp_image or doc.company_id.stamp_image or (doc.company_id.parent_id and doc.company_id.parent_id.stamp_image))) or (env.company and (env.company.effective_stamp_image or env.company.stamp_image or (env.company.parent_id and env.company.parent_id.stamp_image)))"/>
                             <div style="text-align:center; margin-top:10px;">

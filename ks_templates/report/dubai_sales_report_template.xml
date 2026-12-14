@@ -469,12 +469,12 @@
                             </t>
                         </td>
                         <td style="border:1px solid #000; padding:6px; font-size:11px; vertical-align:top; width:45%;">
-                            <t t-set="inv_bank" t-value="doc.ks_bank_id"/>
+                            <t t-set="inv_bank_info" t-value="doc.get_company_bank_info()"/>
                             <strong>Company's Bank Details</strong><br/>
-                            Bank Name: <t t-esc="inv_bank.name if inv_bank else ''"/><br/>
-                            A/c No.: <t t-esc="inv_bank.bic if inv_bank else ''"/><br/>
-                            Branch &amp; IFS Code: <t t-esc="inv_bank.city if inv_bank else ''"/><t t-if="inv_bank and inv_bank.ifsc_code"> (<t t-esc="inv_bank.ifsc_code"/>)</t><br/>
-                            SWIFT Code: <t t-esc="(inv_bank.swift_code or inv_bank.bic) if inv_bank else ''"/><br/>
+                            Bank Name: <t t-esc="inv_bank_info['bank_name']"/><br/>
+                            A/c No.: <t t-esc="inv_bank_info['acc_number']"/><br/>
+                            Branch &amp; IFS Code: <t t-esc="inv_bank_info['city']"/><t t-if="inv_bank_info['ifsc_code']"> (<t t-esc="inv_bank_info['ifsc_code']"/>)</t><br/>
+                            SWIFT Code: <t t-esc="inv_bank_info['swift_code']"/><br/>
                             <div style="border-top:1px solid #000; height:1px; margin-top:8px; margin-bottom:4px;"/>
                              <div style="text-align:right;">
                                  <t t-if="doc.company_id.name">for <strong><t t-esc="doc.company_id.name or ''"/></strong></t>

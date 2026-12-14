@@ -15,6 +15,7 @@
                     <field name="ks_is_company_indian" invisible="1"/>
                     <field name="ks_is_customer_indian" invisible="1"/>
                     <field name="ks_export_invoice_pdf_report" invisible="1"/>
+                    <field name="ks_available_bank_ids" invisible="1"/>
                 </xpath>
 
                 <!-- Add custom fields to Other Information tab -->
@@ -29,7 +30,7 @@
                     <field name="ks_place_of_receipt_by_shipper" placeholder="Place of Receipt by Shipper"/>
                     <field name="ks_city_port_of_loading" placeholder="City / Port of Loading"/>
                     <field name="ks_city_port_of_discharge" placeholder="City / Port of Discharge"/>
-                    <field name="ks_bank_id" placeholder="Bank Information (from Sale Order)"/>
+                    <field name="ks_bank_id" placeholder="Bank Information (from Sale Order)" options="{'no_create': True, 'no_create_edit': True}"/>
                     <field name="ks_export_invoice_pdf_report" placeholder="Export invoice pdf report"/>
                     <field name="ks_additional_terms_of_delivery" placeholder="Additional Terms of Delivery"/>
                 </xpath>
