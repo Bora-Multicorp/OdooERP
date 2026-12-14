@@ -9,6 +9,7 @@
         - Bidirectional sync of move line lots, serials, IMEIs, and origins between inter-company delivery and receipt pickings.
         - Scopes IMEI and serial uniqueness checks to active company, positive quantities, and internal locations to prevent invalid blockages during transfers.
         - Ensures inter-company warehouse fallback and exposes the Warehouse setting when Generate Purchase Orders is enabled.
+        - Copies Incoterm, Incoterm Location, and Payment Terms across inter-company PO/SO transactions.
         - Allows easy uninstallation if patch is no longer required.
     """,
     'author': 'Bora Multicorp',
