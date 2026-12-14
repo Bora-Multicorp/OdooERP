@@ -951,6 +951,8 @@ class SaleOrder(models.Model):
             for order in self:
                 if order.order_line:
                     order.order_line._compute_ks_can_edit_price()
+            if 'ks_can_add_charges' in self._fields:
+                self.invalidate_recordset(['ks_can_add_charges'])
 
         # Re-validate line prices when exchange rate settings change
         if any(f in values for f in ('is_exchange', 'rate', 'currency_id')):

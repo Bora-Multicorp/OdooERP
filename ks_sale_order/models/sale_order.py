@@ -241,6 +241,29 @@ class SaleOrder(models.Model):
         string="Has Transfer Charge",
         compute="_compute_charge_line_presence",
     )
+    ks_can_add_charges = fields.Boolean(
+        string="Can Add Charges",
+        compute="_compute_ks_can_add_charges",
+    )
+
+    def _ks_is_charge_edit_allowed(self):
+        """Return True when cash handling / transfer charge lines can be added."""
+        self.ensure_one()
+        if self.state in ('draft', 'sent'):
+            return True
+        if self.state == 'sale' and getattr(self, 'ks_edit_approved', False):
+            req_user = getattr(self, 'ks_edit_request_user_id', False)
+            is_admin = self._is_admin_user() if hasattr(self, '_is_admin_user') else False
+            is_pm = getattr(self, 'ks_is_pm_user', False)
+            if not req_user or req_user == self.env.user or is_admin or is_pm:
+                return True
+        return False
+
+    @api.depends('state')
+    @api.depends_context('uid')
+    def _compute_ks_can_add_charges(self):
+        for order in self:
+            order.ks_can_add_charges = order._ks_is_charge_edit_allowed()
 
     def _is_cash_handling_product(self, product):
         if not product:
@@ -467,6 +490,10 @@ class SaleOrder(models.Model):
         self.ensure_one()
         if not self.company_id.ks_enable_shipping_cash_charges:
             return
+        if not self._ks_is_charge_edit_allowed():
+            raise UserError(_(
+                "Cash Handling Charges can only be added on Quotations or during an approved Edit Request."
+            ))
 
         # Live check: silently skip if Cash Handling Charge line is already present
         if any(self._is_cash_handling_product(line.product_id) or line.is_cash_handling_charge for line in self.order_line):
@@ -479,6 +506,10 @@ class SaleOrder(models.Model):
         self.ensure_one()
         if not self.company_id.ks_enable_shipping_cash_charges:
             return
+        if not self._ks_is_charge_edit_allowed():
+            raise UserError(_(
+                "Cash Handling Charges can only be added on Quotations or during an approved Edit Request."
+            ))
 
         # Live check: silently skip if Cash Handling Charge line is already present
         if any(self._is_cash_handling_product(line.product_id) or line.is_cash_handling_charge for line in self.order_line):
@@ -545,6 +576,10 @@ class SaleOrder(models.Model):
         self.ensure_one()
         if not self.company_id.ks_enable_shipping_cash_charges:
             return
+        if not self._ks_is_charge_edit_allowed():
+            raise UserError(_(
+                "Transfer Charges can only be added on Quotations or during an approved Edit Request."
+            ))
 
         # Live check: silently skip if Transfer Charge line is already present
         if any(self._is_transfer_charge_product(line.product_id) or line.is_transfer_charge for line in self.order_line):
@@ -557,6 +592,10 @@ class SaleOrder(models.Model):
         self.ensure_one()
         if not self.company_id.ks_enable_shipping_cash_charges:
             return
+        if not self._ks_is_charge_edit_allowed():
+            raise UserError(_(
+                "Transfer Charges can only be added on Quotations or during an approved Edit Request."
+            ))
 
         # Live check: silently skip if Transfer Charge line is already present
         if any(self._is_transfer_charge_product(line.product_id) or line.is_transfer_charge for line in self.order_line):
