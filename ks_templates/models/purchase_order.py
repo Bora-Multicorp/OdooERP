@@ -63,6 +63,8 @@ class PurchaseOrder(models.Model):
                 large_rate = self.env['res.currency'].sudo()._get_conversion_rate(
                     inv_currency, comp_currency, order.company_id.sudo(), fields.Date.today()
                 )
+                if (not large_rate or large_rate <= 0 or large_rate == 1.0) and inv_currency.name == 'USD' and comp_currency.name == 'AED':
+                    large_rate = 3.67
                 small_rate = 1.0 / large_rate if large_rate else 1.0
             return {'has_exchange': True, 'large_rate': large_rate, 'small_rate': small_rate}
         except Exception:
@@ -107,24 +109,20 @@ class PurchaseOrder(models.Model):
 
 
     def get_ship_to_company_name(self):
-        """Returns the company name for Ship To / Consignee field from picking_type_id in reports."""
+        """Returns the partner/company name for Ship To / Consignee field in reports."""
         self.ensure_one()
         order = self.sudo()
+        if order.picking_type_id:
+            pt = order.picking_type_id.sudo()
+            if pt.warehouse_id and pt.warehouse_id.partner_id:
+                return pt.warehouse_id.partner_id.sudo().name or ''
+        if order.dest_address_id:
+            return order.dest_address_id.sudo().name or ''
         if order.picking_type_id:
             pt = order.picking_type_id.sudo()
             comp = pt.company_id or (pt.warehouse_id and pt.warehouse_id.company_id)
             if comp:
                 return self._get_parent_company_name(comp)
-            if pt.warehouse_id and pt.warehouse_id.partner_id:
-                partner = pt.warehouse_id.partner_id.sudo()
-                if partner.company_id:
-                    return self._get_parent_company_name(partner.company_id)
-                return partner.parent_id.name or partner.commercial_company_name or partner.name or ''
-        if order.dest_address_id:
-            partner = order.dest_address_id.sudo()
-            if partner.company_id:
-                return self._get_parent_company_name(partner.company_id)
-            return partner.parent_id.name or partner.commercial_company_name or partner.name or ''
         return self._get_parent_company_name(order.company_id) or ''
 
 
@@ -238,6 +236,8 @@ class PurchaseOrder(models.Model):
             return ''
         if currency.name == 'INR':
             return self.get_amount_in_words_inr(amount)
+        if currency.name == 'AED':
+            return self.get_amount_in_words_aed(amount)
         try:
             return currency.amount_to_text(amount) or ''
         except Exception:
@@ -597,6 +597,7 @@ class PurchaseOrder(models.Model):
         state_name = (comp.partner_id.state_id.name or '').strip().lower() if comp and comp.partner_id and comp.partner_id.state_id else ''
         if 'dubai' in state_name or 'hong kong' in state_name or 'hongkong' in state_name:
             return True
+        return False
     is_dubai_or_hongkong_company = is_dubai_or_hk_company
 
     def is_transfer_or_cash_handling_charge(self, line):
