@@ -126,21 +126,38 @@ class StockQuantInherit(models.Model):
                     if move_line.made_country:
                         vals['made_country'] = move_line.made_country.id
 
-        if self.env.context.get('inventory_mode'):
-            self._check_all_validations()
         return super(StockQuantInherit, self).create(vals_list)
 
     def write(self, vals):
         if 'imei' in vals or 'imei2' in vals:
             if not (self.env.is_admin() or self.env.user.has_group('sales_team.group_sale_manager')):
                 raise ValidationError(_('Only Sales Administrators can edit IMEI numbers on saved records.'))
-        if self.env.context.get('inventory_mode'):
+        res = super(StockQuantInherit, self).write(vals)
+        # Only validate on user inventory adjustments/tracking edits, not internal
+        # writes such as _clean_reservations() updating reserved_quantity/in_date.
+        inventory_validation_fields = (
+            'inventory_quantity',
+            'inventory_quantity_auto_apply',
+            'lot_id',
+            'imei',
+            'imei2',
+        )
+        if self.env.context.get('inventory_mode') and any(field in vals for field in inventory_validation_fields):
             self._check_all_validations()
-        return super(StockQuantInherit, self).write(vals)
+        return res
 
     def _check_all_validations(self):
 
         for record in self:
+            if record.location_id.usage not in ('internal', 'transit'):
+                continue
+
+            # If writing off or zeroing out stock in inventory adjustment, do not block
+            if getattr(record, 'inventory_quantity_set', False) and record.inventory_quantity <= 0:
+                continue
+            if record.quantity <= 0 and not getattr(record, 'inventory_quantity_set', False):
+                continue
+
             is_mobile = record.product_id.product_tmpl_id.is_mobile_category_selected
             is_dual_sim = record.product_id.product_tmpl_id.is_dual_sim
             tracking = record.product_id.product_tmpl_id.tracking
@@ -148,13 +165,7 @@ class StockQuantInherit(models.Model):
             if tracking != 'none' and not record.lot_id.id:
                 raise ValidationError(_('Please enter serial number.'))
 
-            if not is_mobile or record.location_id.usage not in ('internal', 'transit'):
-                continue
-
-            # If writing off or zeroing out stock in inventory adjustment, do not block
-            if getattr(record, 'inventory_quantity_set', False) and record.inventory_quantity <= 0:
-                continue
-            if record.quantity <= 0 and not getattr(record, 'inventory_quantity_set', False):
+            if not is_mobile:
                 continue
 
             # Ensure IMEIs are not empty
