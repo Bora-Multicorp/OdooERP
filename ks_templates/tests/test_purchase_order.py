@@ -135,6 +135,55 @@ class TestPurchaseOrder(KsTemplatesCommon):
         po_branch = self.purchase_order.copy({'company_id': branch_company.id, 'picking_type_id': False, 'dest_address_id': False})
         self.assertEqual(po_branch.get_ship_to_company_name(), 'Parent Test Company Ship')
 
+    def test_get_ship_to_company_name_uses_warehouse_partner_name(self):
+        """Test get_ship_to_company_name returns warehouse partner's name rather than parent/related company"""
+        parent_partner = self.env['res.partner'].create({
+            'name': 'Ayaan Impex LLC-',
+            'is_company': True,
+        })
+        warehouse_partner = self.env['res.partner'].create({
+            'name': 'Captains Freight Services FZCO - Ayaan Impex LLC',
+            'is_company': False,
+            'parent_id': parent_partner.id,
+        })
+        warehouse = self.env['stock.warehouse'].create({
+            'name': 'Captains Warehouse',
+            'code': 'CAPT',
+            'company_id': self.company.id,
+            'partner_id': warehouse_partner.id,
+        })
+        picking_type = self.env['stock.picking.type'].search([
+            ('warehouse_id', '=', warehouse.id),
+            ('code', '=', 'incoming'),
+        ], limit=1)
+        po = self.purchase_order.copy({'picking_type_id': picking_type.id})
+        self.assertEqual(po.get_ship_to_company_name(), 'Captains Freight Services FZCO - Ayaan Impex LLC')
+
+    def test_get_amount_in_words_currency_aed(self):
+        """Test get_amount_in_words_currency routes AED to UAE Dirham format"""
+        result = self.purchase_order.get_amount_in_words_currency(100.50, self.currency_aed)
+        self.assertIn('UAE Dirham', result)
+        self.assertIn('fils', result.lower())
+        self.assertIn('Only', result)
+
+    def test_get_exchange_rate_info_usd_to_aed(self):
+        """Test get_exchange_rate_info uses manual rate or AED fallback for USD->AED"""
+        usd_currency = self.env.ref('base.USD', raise_if_not_found=False) or self.env['res.currency'].search([('name', '=', 'USD')], limit=1)
+        aed_company = self.env['res.company'].create({
+            'name': 'Dubai Test Company',
+            'currency_id': self.currency_aed.id,
+        })
+        if usd_currency:
+            po = self.purchase_order.copy({
+                'company_id': aed_company.id,
+                'currency_id': usd_currency.id,
+                'is_exchange': True,
+                'rate': 3.674,
+            })
+            info = po.get_exchange_rate_info()
+            self.assertTrue(info['has_exchange'])
+            self.assertAlmostEqual(info['large_rate'], 3.674, places=4)
+
     def test_compute_ks_invoice_to(self):
         """Test ks_invoice_to compute field returns the same value as get_bill_to_company_name()"""
         self.assertEqual(self.purchase_order.ks_invoice_to, self.purchase_order.get_bill_to_company_name())
