@@ -28,4 +28,5 @@ class SaleOrder(models.Model):
             if fallback_type:
                 res['picking_type_id'] = fallback_type.id
 
+        res.update(company._ks_prepare_intercompany_commercial_vals(self, 'incoterm', 'incoterm_id'))
         return res

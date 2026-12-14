@@ -7,9 +7,11 @@ class PurchaseOrder(models.Model):
     _inherit = 'purchase.order'
 
     def _prepare_sale_order_data(self, name, partner, company, direct_delivery_address):
-        """Ensure target company has a valid inter-company warehouse before SO creation."""
+        """Ensure target company has a valid inter-company warehouse and copy commercial terms."""
         company._ks_ensure_intercompany_warehouse()
-        return super()._prepare_sale_order_data(name, partner, company, direct_delivery_address)
+        res = super()._prepare_sale_order_data(name, partner, company, direct_delivery_address)
+        res.update(company._ks_prepare_intercompany_commercial_vals(self, 'incoterm_id', 'incoterm'))
+        return res
 
     def inter_company_create_sale_order(self, company):
         """Allow inter-company SO creation to populate partner_ref on confirmed POs."""
