@@ -52,7 +52,7 @@
                     <t t-set="converted_amount" t-value="invoice_currency._convert(total_amount, company_currency, doc.company_id, conversion_date, round=True)"/>
                     <t t-set="exchange_rate" t-value="1.0 / invoice_currency_rate"/>
                 </t>
-                <t t-set="inv_bank" t-value="doc.ks_bank_id"/>
+                <t t-set="inv_bank_info" t-value="doc.get_company_bank_info()"/>
                 <t t-set="is_dubai_hk" t-value="doc.is_dubai_or_hk_company()"/>
 
                 <!-- TITLE — kept separate as requested -->
@@ -383,10 +383,10 @@
                         <td style="vertical-align:top; padding:6px; border:1px solid #000;" t-att-colspan="3 if is_dubai_hk else 4">
 
                                 <p style="font-weight:bold; margin:0 0 4px 0;">Company's Bank Details</p>
-                                <span><strong>Bank Name:</strong> <t t-esc="inv_bank.name if inv_bank else ''"/></span><br/>
-                                <span><strong>A/c No.:</strong> <t t-esc="inv_bank.bic if inv_bank else ''"/></span><br/>
-                                <span><strong>Branch &amp; IFS Code:</strong> <t t-esc="inv_bank.city if inv_bank else ''"/><t t-if="inv_bank and inv_bank.ifsc_code"> (<t t-esc="inv_bank.ifsc_code"/>)</t></span><br/>
-                                <span><strong>SWIFT Code:</strong> <t t-esc="(inv_bank.swift_code or inv_bank.bic) if inv_bank else ''"/></span>
+                                <span><strong>Bank Name:</strong> <t t-esc="inv_bank_info['bank_name']"/></span><br/>
+                                <span><strong>A/c No.:</strong> <t t-esc="inv_bank_info['acc_number']"/></span><br/>
+                                <span><strong>Branch &amp; IFS Code:</strong> <t t-esc="inv_bank_info['city']"/><t t-if="inv_bank_info['ifsc_code']"> (<t t-esc="inv_bank_info['ifsc_code']"/>)</t></span><br/>
+                                <span><strong>SWIFT Code:</strong> <t t-esc="inv_bank_info['swift_code']"/></span>
 
                             <div style="border-top:1px solid #000; margin-top:20px;"/>
                             <t t-set="company_stamp" t-value="(doc and doc.company_id and (doc.company_id.effective_stamp_image or doc.company_id.stamp_image or (doc.company_id.parent_id and doc.company_id.parent_id.stamp_image))) or (env.company and (env.company.effective_stamp_image or env.company.stamp_image or (env.company.parent_id and env.company.parent_id.stamp_image)))"/>

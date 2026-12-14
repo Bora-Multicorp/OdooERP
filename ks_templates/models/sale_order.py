@@ -2,6 +2,7 @@
 import re
 from odoo import api, models, fields
 from odoo.tools import formatLang
+from .bank_helpers import extract_bank_info_dict
 
 
 class SaleOrder(models.Model):
@@ -690,22 +691,13 @@ class SaleOrder(models.Model):
     def get_company_bank_info(self):
         """Get bank info only from ks_bank_id. Returns empty if not set."""
         self.ensure_one()
-        empty = {'ad_code': '', 'swift_code': '', 'branch': '', 'bank_name': '', 'acc_number': '', 'ifsc_code': '', 'city': ''}
         try:
-            if getattr(self, 'ks_bank_id', None) and self.ks_bank_id:
-                bank = self.ks_bank_id
-                return {
-                    'bank_name': bank.name or '',
-                    'acc_number': getattr(bank, 'bic', None) or '',
-                    'swift_code': getattr(bank, 'swift_code', None) or getattr(bank, 'bic', None) or '',
-                    'ad_code': getattr(bank, 'bank_ad_code', None) or '',
-                    'ifsc_code': getattr(bank, 'ifsc_code', None) or '',
-                    'branch': getattr(bank, 'branch', None) or getattr(bank, 'branch_sol_id', None) or '',
-                    'city': getattr(bank, 'city', None) or '',
-                }
+            bank_rec = getattr(self, 'ks_bank_id', None)
+            if bank_rec:
+                return extract_bank_info_dict(bank_rec)
         except Exception:
             pass
-        return empty
+        return extract_bank_info_dict(False)
 
     def get_company_iban(self):
         """Get company IBAN safely"""
