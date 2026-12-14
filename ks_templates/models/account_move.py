@@ -2,6 +2,11 @@
 import re
 from odoo import api, models, fields, _
 from odoo.tools import formatLang
+from .bank_helpers import (
+    extract_bank_info_dict,
+    get_available_partner_banks,
+    migrate_ks_bank_id_to_partner_bank,
+)
 
 
 class AccountMove(models.Model):
@@ -323,11 +328,47 @@ class AccountMove(models.Model):
 
     # Bank details for invoice (copied from sale order ks_bank_id when invoice is created from SO)
     ks_bank_id = fields.Many2one(
-        'res.bank',
+        'res.partner.bank',
         string='Bank Information',
         copy=False,
-        help='Bank details for this Invoice. Filled from Sale Order when invoice is created from SO.',
+        check_company=False,
+        domain="[('id', 'in', ks_available_bank_ids)]",
+        help='Bank account details for this Invoice. Filled from Sale Order when invoice is created from SO.',
     )
+    ks_available_bank_ids = fields.Many2many(
+        'res.partner.bank',
+        string='Available Bank Accounts',
+        compute='_compute_ks_available_bank_ids',
+    )
+
+    def _auto_init(self):
+        migrate_ks_bank_id_to_partner_bank(self.env.cr, self._table)
+        return super()._auto_init()
+
+    @api.depends(
+        'company_id',
+        'company_id.country_id',
+        'company_id.partner_id',
+        'company_id.parent_id',
+        'partner_id',
+        'partner_id.country_id',
+        'partner_id.state_id',
+        'partner_id.city',
+        'partner_id.commercial_partner_id.country_id',
+        'partner_id.parent_id.country_id',
+        'partner_shipping_id',
+        'partner_shipping_id.country_id',
+        'partner_shipping_id.state_id',
+        'partner_shipping_id.city',
+    )
+    def _compute_ks_available_bank_ids(self):
+        for move in self:
+            move.ks_available_bank_ids = get_available_partner_banks(move)
+
+    @api.onchange('company_id', 'partner_id', 'partner_shipping_id')
+    def _onchange_clear_invalid_ks_bank_id(self):
+        if self.ks_bank_id and self.ks_bank_id not in self.ks_available_bank_ids:
+            self.ks_bank_id = False
 
     def get_amount_in_words_aed(self, amount):
         """Convert amount to words in AED currency in the format: UAE Dirham [amount in words] and [fils] fils Only"""
@@ -951,25 +992,18 @@ class AccountMove(models.Model):
         return self.invoice_line_ids.filtered(is_printable)
 
     def get_company_bank_info(self):
-        """Get bank info only from linked sale order's ks_bank_id. Returns empty if not set."""
+        """Get bank info from invoice ks_bank_id or linked sale order's ks_bank_id."""
         self.ensure_one()
-        empty = {'ad_code': '', 'swift_code': '', 'branch': '', 'bank_name': '', 'acc_number': '', 'ifsc_code': '', 'city': ''}
         try:
-            sale_order = self.get_sale_order_info()
-            if sale_order and getattr(sale_order, 'ks_bank_id', None) and sale_order.ks_bank_id:
-                bank = sale_order.ks_bank_id
-                return {
-                    'bank_name': bank.name or '',
-                    'acc_number': getattr(bank, 'bic', None) or '',
-                    'swift_code': getattr(bank, 'swift_code', None) or getattr(bank, 'bic', None) or '',
-                    'ad_code': getattr(bank, 'bank_ad_code', None) or '',
-                    'ifsc_code': getattr(bank, 'ifsc_code', None) or '',
-                    'branch': getattr(bank, 'branch', None) or getattr(bank, 'branch_sol_id', None) or '',
-                    'city': getattr(bank, 'city', None) or '',
-                }
+            bank_rec = getattr(self, 'ks_bank_id', None)
+            if not bank_rec:
+                sale_order = self.get_sale_order_info()
+                bank_rec = getattr(sale_order, 'ks_bank_id', None) if sale_order else False
+            if bank_rec:
+                return extract_bank_info_dict(bank_rec)
         except Exception:
             pass
-        return empty
+        return extract_bank_info_dict(False)
 
     def get_company_iban(self):
         """Get company IBAN safely"""

@@ -20,6 +20,7 @@
                 <field name="ks_enable_shipping_cash_charges" invisible="1"/>
                 <field name="has_cash_handling_charge" invisible="1"/>
                 <field name="has_transfer_charge" invisible="1"/>
+                <field name="ks_available_bank_ids" invisible="1"/>
             </xpath>
 
             <!-- Include charge line indicator fields in order_line list -->
@@ -92,7 +93,7 @@
             <!-- Bank Account Information under Other Info tab -->
             <xpath expr="//page[@name='other_information']" position="inside">
                 <group name="bank_details" string="Bank Account Information">
-                    <field name="ks_bank_id"/>
+                    <field name="ks_bank_id" options="{'no_create': True, 'no_create_edit': True}"/>
                 </group>
             </xpath>
         </field>

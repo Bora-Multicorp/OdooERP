@@ -19,8 +19,7 @@ class SbBrcMaster(models.Model):
                 tracker._update_from_sb_brc_master(master)
             else:
                 inv = master.invoice_id
-                bank_id = getattr(inv, 'ks_bank_id', None)
-                ad_code = bank_id and getattr(bank_id, 'bank_ad_code', None) or ''
+                bank_id, ad_code = tracker_model._extract_bank_and_ad_code(inv)
                 vals = {
                     'partner_id': inv.partner_id.id,
                     'document_type': 'Sales Invoice',
@@ -34,8 +33,8 @@ class SbBrcMaster(models.Model):
                     'brc_date': master.brc_date,
                     'brc_no': master.brc_no or '',
                     'brc_amount': master.brc_amount_usd or 0.0,
-                    'bank_id': bank_id.id if bank_id else False,
-                    'ad_code': ad_code or '',
+                    'bank_id': bank_id,
+                    'ad_code': ad_code,
                 }
                 tracker_model.create(vals)
 

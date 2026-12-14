@@ -67,6 +67,24 @@ class SbTracker(models.Model):
                 )
         return super().create(vals_list)
 
+    @api.model
+    def _extract_bank_and_ad_code(self, invoice):
+        """Return (res.bank id or False, ad_code str) from invoice.ks_bank_id."""
+        bank_rec = getattr(invoice, 'ks_bank_id', None)
+        if not bank_rec:
+            return False, ''
+        if bank_rec._name == 'res.partner.bank':
+            res_bank = bank_rec.bank_id
+            journal = bank_rec.journal_id[:1] if bank_rec.journal_id else False
+            ad_code = (
+                (res_bank and getattr(res_bank, 'bank_ad_code', None))
+                or (journal and getattr(journal, 'bank_ad_code', None))
+                or ''
+            )
+            return (res_bank.id if res_bank else False), ad_code
+        ad_code = getattr(bank_rec, 'bank_ad_code', None) or ''
+        return bank_rec.id, ad_code
+
     def _update_from_invoice(self, invoice):
         """Update tracker fields from account.move (invoice)."""
         self.ensure_one()
@@ -75,12 +93,11 @@ class SbTracker(models.Model):
             'invoice_date': invoice.invoice_date,
             'forex_amount': invoice.amount_total or 0.0,
         }
-        bank_id = getattr(invoice, 'ks_bank_id', None)
+        bank_id, ad_code = self._extract_bank_and_ad_code(invoice)
         if bank_id:
-            vals['bank_id'] = bank_id.id
-            ad_code = getattr(bank_id, 'bank_ad_code', None)
-            if ad_code:
-                vals['ad_code'] = ad_code
+            vals['bank_id'] = bank_id
+        if ad_code:
+            vals['ad_code'] = ad_code
         self.write(vals)
 
     def _update_from_sb_brc_master(self, master):

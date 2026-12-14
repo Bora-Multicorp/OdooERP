@@ -2,7 +2,7 @@
 
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError
-from odoo.tools import float_compare
+from odoo.tools import SQL, float_compare, sql
 
 
 class SaleOrder(models.Model):
@@ -24,11 +24,210 @@ class SaleOrder(models.Model):
     )
 
     ks_bank_id = fields.Many2one(
-        'res.bank',
+        'res.partner.bank',
         string='Bank Information',
         copy=False,
-        help='Bank details for this Sale Order.',
+        check_company=False,
+        domain="[('id', 'in', ks_available_bank_ids)]",
+        help='Bank account details for this Sale Order.',
     )
+    ks_available_bank_ids = fields.Many2many(
+        'res.partner.bank',
+        string='Available Bank Accounts',
+        compute='_compute_ks_available_bank_ids',
+    )
+
+    def _auto_init(self):
+        self._migrate_ks_bank_id_to_partner_bank()
+        return super()._auto_init()
+
+    @api.model
+    def _migrate_ks_bank_id_to_partner_bank(self):
+        """Migrate legacy res.bank IDs in ks_bank_id to res.partner.bank before FK update."""
+        self.env.cr.execute(
+            """
+            SELECT fk.conname
+            FROM pg_constraint AS fk
+            JOIN pg_class AS c1 ON fk.conrelid = c1.oid
+            JOIN pg_class AS c2 ON fk.confrelid = c2.oid
+            JOIN pg_attribute AS a1 ON a1.attrelid = c1.oid AND fk.conkey[1] = a1.attnum
+            WHERE fk.contype = 'f'
+              AND c1.relname = %s
+              AND a1.attname = 'ks_bank_id'
+              AND c2.relname = 'res_bank'
+            """,
+            (self._table,),
+        )
+        legacy_fks = [row[0] for row in self.env.cr.fetchall()]
+        if not legacy_fks:
+            return
+        for conname in legacy_fks:
+            sql.drop_constraint(self.env.cr, self._table, conname)
+        self.env.cr.execute(
+            SQL(
+                """
+                UPDATE %s AS tbl
+                SET ks_bank_id = (
+                    SELECT rpb.id
+                    FROM res_partner_bank AS rpb
+                    LEFT JOIN res_company AS rc ON rc.id = tbl.company_id
+                    LEFT JOIN res_bank AS rb ON rb.id = tbl.ks_bank_id
+                    WHERE rpb.active IS TRUE
+                      AND (
+                          rpb.bank_id = tbl.ks_bank_id
+                          OR (
+                              rb.bic IS NOT NULL
+                              AND rb.bic != ''
+                              AND rpb.sanitized_acc_number = regexp_replace(UPPER(rb.bic), '[^A-Z0-9]', '', 'g')
+                          )
+                      )
+                    ORDER BY
+                        (rpb.partner_id = rc.partner_id) DESC NULLS LAST,
+                        (rpb.company_id = tbl.company_id) DESC NULLS LAST,
+                        rpb.id ASC
+                    LIMIT 1
+                )
+                WHERE tbl.ks_bank_id IS NOT NULL
+                """,
+                SQL.identifier(self._table),
+            )
+        )
+
+    def _ks_get_customer_partners(self):
+        self.ensure_one()
+        partners = []
+        if self.partner_id:
+            partners.extend([
+                self.partner_id,
+                self.partner_id.commercial_partner_id,
+                self.partner_id.parent_id,
+            ])
+        if getattr(self, 'partner_shipping_id', None):
+            partners.append(self.partner_shipping_id)
+        return [p for p in partners if p]
+
+    def _ks_is_dubai_or_hk_customer(self):
+        """Return True if customer country/state/city is Dubai/UAE (AE) or Hong Kong (HK)."""
+        self.ensure_one()
+        for partner in self._ks_get_customer_partners():
+            country = partner.country_id
+            code = (country.code or '').strip().upper() if country else ''
+            name = (country.name or '').strip().lower() if country else ''
+            if code in ('AE', 'HK'):
+                return True
+            if any(k in name for k in ('dubai', 'emirates', 'hong kong', 'hongkong', 'uae')):
+                return True
+            state_name = (partner.state_id.name or '').strip().lower() if partner.state_id else ''
+            if any(k in state_name for k in ('dubai', 'hong kong', 'hongkong')):
+                return True
+            city_name = (partner.city or '').strip().lower()
+            if any(k in city_name for k in ('dubai', 'hong kong', 'hongkong')):
+                return True
+        return False
+
+    def _ks_is_export_customer(self):
+        """Return True if customer is outside the company country (or non-IN when company country is unset)."""
+        self.ensure_one()
+        cust_country = False
+        for partner in (
+            getattr(self, 'partner_shipping_id', False),
+            self.partner_id,
+            self.partner_id.commercial_partner_id if self.partner_id else False,
+            self.partner_id.parent_id if self.partner_id else False,
+        ):
+            if partner and partner.country_id:
+                cust_country = partner.country_id
+                break
+
+        company = self.company_id or self.env.company
+        comp_country = (
+            company.country_id
+            or (company.partner_id and company.partner_id.country_id)
+        ) if company else False
+
+        if cust_country:
+            if comp_country:
+                return (cust_country.code or '').upper() != (comp_country.code or '').upper()
+            return (cust_country.code or '').upper() != 'IN'
+
+        if self.partner_id and (
+            getattr(self.partner_id, 'is_overseas', False)
+            or (self.partner_id.commercial_partner_id and getattr(self.partner_id.commercial_partner_id, 'is_overseas', False))
+        ):
+            return True
+        return False
+
+    def _ks_is_export_or_dubai_hk_customer(self):
+        self.ensure_one()
+        return self._ks_is_dubai_or_hk_customer() or self._ks_is_export_customer()
+
+    @api.depends(
+        'company_id',
+        'company_id.country_id',
+        'company_id.partner_id',
+        'company_id.parent_id',
+        'partner_id',
+        'partner_id.country_id',
+        'partner_id.state_id',
+        'partner_id.city',
+        'partner_id.commercial_partner_id.country_id',
+        'partner_id.parent_id.country_id',
+        'partner_shipping_id',
+        'partner_shipping_id.country_id',
+        'partner_shipping_id.state_id',
+        'partner_shipping_id.city',
+    )
+    def _compute_ks_available_bank_ids(self):
+        PartnerBank = self.env['res.partner.bank']
+        company_partner_ids = list(self.env['res.company'].sudo()._get_company_partner_ids())
+        has_partner_company_ids = 'company_ids' in self.env['res.partner']._fields
+
+        for order in self:
+            company = order.company_id or self.env.company
+            if not company:
+                order.ks_available_bank_ids = PartnerBank
+                continue
+
+            own_partner_ids = [company.partner_id.id] if company.partner_id else []
+            domain = [
+                '|',
+                ('partner_id', 'in', own_partner_ids),
+                ('journal_id.company_id', '=', company.id),
+            ]
+            if company.parent_id and company.parent_id.partner_id:
+                domain = [
+                    '|',
+                    '&',
+                    ('partner_id', '=', company.parent_id.partner_id.id),
+                    ('company_id', 'in', [False, company.id]),
+                    *domain,
+                ]
+
+            if order._ks_is_export_or_dubai_hk_customer():
+                company_scope_domain = [('company_id', '=', company.id)]
+                if has_partner_company_ids:
+                    company_scope_domain = [
+                        '|',
+                        ('company_id', '=', company.id),
+                        '&',
+                        ('partner_id', 'in', company_partner_ids),
+                        ('partner_id.company_ids', 'in', [company.id]),
+                    ]
+                export_branch = [
+                    '&',
+                    *company_scope_domain,
+                    '|',
+                    ('partner_id', 'in', company_partner_ids),
+                    ('partner_id.supplier_rank', '=', 0),
+                ]
+                domain = ['|', *domain, *export_branch]
+
+            order.ks_available_bank_ids = PartnerBank.search(domain)
+
+    @api.onchange('company_id', 'partner_id', 'partner_shipping_id')
+    def _onchange_clear_invalid_ks_bank_id(self):
+        if self.ks_bank_id and self.ks_bank_id not in self.ks_available_bank_ids:
+            self.ks_bank_id = False
 
     ks_enable_shipping_cash_charges = fields.Boolean(
         related='company_id.ks_enable_shipping_cash_charges',
