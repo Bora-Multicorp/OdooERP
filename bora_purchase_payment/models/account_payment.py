@@ -213,6 +213,39 @@ class AccountPayment(models.Model):
             action['views'] = [(form_view_id.id, 'form')]
         return action
 
+    @api.depends('journal_id')
+    def _compute_currency_id(self):
+        for pay in self:
+            pay.currency_id = pay.journal_id.currency_id or pay.journal_id.company_id.sudo().currency_id
+
+    @api.model
+    def _find_default_payment_journal(self, company_id, currency=None, fallback_env_company=False, fallback_any_type=False):
+        """Find a bank/cash journal compatible with company_id (including parent companies for branches)."""
+        Journal = self.env['account.journal']
+        searches = []
+        if currency:
+            searches.extend([
+                (True, [('company_id', '=', company_id), ('type', '=', 'bank'), ('currency_id', '=', currency.id)]),
+                (True, [*Journal._check_company_domain(company_id), ('type', '=', 'bank'), ('currency_id', '=', currency.id)]),
+            ])
+        searches.extend([
+            (True, [('company_id', '=', company_id), ('type', 'in', ('bank', 'cash'))]),
+            (True, [*Journal._check_company_domain(company_id), ('type', 'in', ('bank', 'cash'))]),
+        ])
+        if fallback_env_company and self.env.company.id != company_id:
+            searches.append((True, [('company_id', '=', self.env.company.id), ('type', 'in', ('bank', 'cash'))]))
+        searches.append((False, [('type', 'in', ('bank', 'cash'))]))
+        if fallback_any_type:
+            searches.extend([
+                (True, [*Journal._check_company_domain(company_id)]),
+                (False, []),
+            ])
+        for use_sudo, domain in searches:
+            journal = (Journal.sudo() if use_sudo else Journal).search(domain, limit=1)
+            if journal:
+                return journal
+        return Journal.browse()
+
     @api.model
     def default_get(self, fields_list):
         res = super().default_get(fields_list)
@@ -229,14 +262,7 @@ class AccountPayment(models.Model):
                 res['memo'] = _('Payment for purchase order %s') % (po.name or '')
         if 'journal_id' in fields_list and not res.get('journal_id'):
             company_id = res.get('company_id') or self.env.company.id
-            journal = self.env['account.journal'].sudo().search([
-                ('company_id', '=', company_id),
-                ('type', 'in', ('bank', 'cash')),
-            ], limit=1)
-            if not journal:
-                journal = self.env['account.journal'].sudo().search([
-                    ('type', 'in', ('bank', 'cash')),
-                ], limit=1)
+            journal = self._find_default_payment_journal(company_id)
             if journal:
                 res['journal_id'] = journal.id
         return res
@@ -285,14 +311,7 @@ class AccountPayment(models.Model):
                     vals['memo'] = _('Payment for purchase order %s') % (po.name or '')
             if not vals.get('journal_id'):
                 company_id = vals.get('company_id') or self.env.company.id
-                journal = self.env['account.journal'].sudo().search([
-                    ('company_id', '=', company_id),
-                    ('type', 'in', ('bank', 'cash')),
-                ], limit=1)
-                if not journal:
-                    journal = self.env['account.journal'].sudo().search([
-                        ('type', 'in', ('bank', 'cash')),
-                    ], limit=1) or self.env['account.journal'].sudo().search([], limit=1)
+                journal = self._find_default_payment_journal(company_id, fallback_any_type=True)
                 if journal:
                     vals['journal_id'] = journal.id
                     if not vals.get('payment_method_line_id'):

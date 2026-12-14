@@ -45,32 +45,13 @@ class VendorPaymentApprovalRequest(models.Model):
 
         currency = self.currency_id or (po and po.currency_id) or company.currency_id
 
-        # Search for a bank/cash journal with sudo to bypass multi-company restrictions
-        journal = False
-        if currency:
-            journal = self.env['account.journal'].sudo().search([
-                ('company_id', '=', company.id),
-                ('type', '=', 'bank'),
-                ('currency_id', '=', currency.id),
-            ], limit=1)
-        if not journal:
-            journal = self.env['account.journal'].sudo().search([
-                ('company_id', '=', company.id),
-                ('type', 'in', ('bank', 'cash')),
-            ], limit=1)
-        if not journal and self.env.company.id != company.id:
-            journal = self.env['account.journal'].sudo().search([
-                ('company_id', '=', self.env.company.id),
-                ('type', 'in', ('bank', 'cash')),
-            ], limit=1)
-        if not journal:
-            journal = self.env['account.journal'].sudo().search([
-                ('type', 'in', ('bank', 'cash')),
-            ], limit=1)
-        if not journal:
-            journal = self.env['account.journal'].sudo().search([
-                ('company_id', '=', company.id),
-            ], limit=1) or self.env['account.journal'].sudo().search([], limit=1)
+        # Search for a bank/cash journal compatible with the company (including parent companies for branches)
+        journal = self.env['account.payment']._find_default_payment_journal(
+            company.id,
+            currency=currency,
+            fallback_env_company=True,
+            fallback_any_type=True,
+        )
 
         if not journal:
             raise UserError(_(
