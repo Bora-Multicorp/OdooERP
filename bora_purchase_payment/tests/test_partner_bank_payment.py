@@ -101,3 +101,38 @@ class TestPartnerBankPayment(TransactionCase):
         payment.invalidate_recordset()
         self.assertNotIn(self.trusted_bank, payment.available_partner_bank_ids)
         self.assertFalse(payment.partner_bank_id)
+
+    def test_03_branch_only_user_create_payment_without_company_access_error(self):
+        branch_company = self.env['res.company'].create({
+            'name': 'Test Payment Branch',
+            'parent_id': self.company_2.id,
+        })
+        branch_user = self.env['res.users'].create({
+            'name': 'Branch Only Payment User',
+            'login': 'branch_pay_user',
+            'email': 'branch_pay@example.com',
+            'company_id': branch_company.id,
+            'company_ids': [(6, 0, [branch_company.id])],
+            'groups_id': [(6, 0, [
+                self.acc_user_group.id,
+                self.pay_access_group.id,
+            ])],
+        })
+        if 'company_ids' in self.vendor._fields:
+            self.vendor.write({'company_ids': [(4, branch_company.id)]})
+
+        payment_model = self.env['account.payment'].with_user(branch_user).with_company(branch_company)
+        defaults = payment_model.default_get(['company_id', 'journal_id', 'currency_id'])
+        self.assertEqual(defaults.get('journal_id'), self.journal_c2.id)
+
+        payment = payment_model.create({
+            'payment_type': 'outbound',
+            'partner_type': 'supplier',
+            'partner_id': self.vendor.id,
+            'amount': 34.0,
+            'date': fields.Date.today(),
+            'company_id': branch_company.id,
+        })
+        self.assertEqual(payment.company_id, branch_company)
+        self.assertEqual(payment.journal_id, self.journal_c2)
+        self.assertTrue(payment.currency_id)
