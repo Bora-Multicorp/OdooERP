@@ -277,5 +277,80 @@ class TestKsSaleApprovalWorkflow(KsSaleApprovalCommon):
         self.assertFalse(order.locked)
         self.assertEqual(len(order.picking_ids), 1)
 
+    def test_13_charge_buttons_visible_and_usable_after_request_edit(self):
+        """Test: Cash handling & Transfer charges buttons become visible and usable after Request Edit approval."""
+        order = self._create_sale_order(user=self.normal_user)
+        if 'ks_can_add_charges' not in order._fields:
+            return
+
+        self.company.write({
+            'ks_enable_shipping_cash_charges': True,
+            'ks_cash_handling_charge_type': 'percentage',
+            'ks_cash_handling_charge_value': 0.25,
+            'ks_transfer_charge_amount': 150.0,
+        })
+
+        # Confirm via approval workflow
+        confirm_wizard = self.env['ks.sale.approval.request.wizard'].with_user(self.normal_user).create({
+            'ks_sale_order_id': order.id,
+            'ks_approver1_user': self.pm1_user_1.id,
+        })
+        confirm_wizard.action_confirm_request()
+        self.env['ks.sale.approval.reason.wizard'].with_user(self.pm1_user_1).create({
+            'ks_sale_order_id': order.id,
+            'ks_action_type': 'approve_confirm',
+            'ks_reason': 'Confirmed',
+        }).action_submit()
+
+        self.assertEqual(order.state, 'sale')
+        self.assertFalse(order.with_user(self.normal_user).ks_can_add_charges)
+
+        # Request Edit as normal user
+        edit_wizard = self.env['ks.sale.edit.approval.request.wizard'].with_user(self.normal_user).create({
+            'ks_sale_order_id': order.id,
+            'ks_approver1_user': self.pm1_user_1.id,
+        })
+        edit_wizard.action_confirm_request()
+        self.env['ks.sale.reject.reason.wizard'].with_user(self.normal_user).create({
+            'ks_sale_order_id': order.id,
+            'ks_action_type': 'edit_request',
+            'ks_reason': 'Need to add cash handling and transfer charges',
+        }).action_submit()
+        self.assertEqual(order.state, 'edit_pending')
+        self.assertFalse(order.with_user(self.normal_user).ks_can_add_charges)
+
+        # PM approves Edit
+        self.env['ks.sale.approval.reason.wizard'].with_user(self.pm1_user_1).create({
+            'ks_sale_order_id': order.id,
+            'ks_action_type': 'approve_edit',
+            'ks_reason': 'Approved edit',
+        }).action_submit()
+
+        order_as_requester = order.with_user(self.normal_user)
+        self.assertEqual(order_as_requester.state, 'sale')
+        self.assertTrue(order_as_requester.ks_edit_approved)
+        self.assertTrue(order_as_requester.ks_can_add_charges)
+
+        # Add Cash Handling via wizard
+        cash_action = order_as_requester.action_add_cash_handling_charge()
+        cash_wiz = self.env['ks.sale.order.charge.wizard'].with_user(self.normal_user).with_context(
+            **cash_action['context']
+        ).create({})
+        cash_wiz.action_confirm()
+        self.assertTrue(order_as_requester.has_cash_handling_charge)
+
+        # Add Transfer Charges via wizard
+        transfer_action = order_as_requester.action_add_transfer_charge()
+        transfer_wiz = self.env['ks.sale.order.charge.wizard'].with_user(self.normal_user).with_context(
+            **transfer_action['context']
+        ).create({})
+        transfer_wiz.action_confirm()
+        self.assertTrue(order_as_requester.has_transfer_charge)
+
+        # Complete Edit -> buttons hidden again
+        order_as_requester.ks_action_complete_edit()
+        self.assertFalse(order_as_requester.ks_edit_approved)
+        self.assertFalse(order_as_requester.ks_can_add_charges)
+
 
 

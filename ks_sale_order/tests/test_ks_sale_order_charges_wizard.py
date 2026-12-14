@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from odoo.exceptions import ValidationError
+from odoo.exceptions import UserError, ValidationError
 from odoo.tests.common import TransactionCase
 
 
@@ -205,4 +205,21 @@ class TestKsSaleOrderChargesWizard(TransactionCase):
         wiz.action_confirm()
 
         self.assertEqual(len(order.order_line.filtered(lambda l: l.is_cash_handling_charge)), 1)
+
+    def test_07_charge_buttons_state_permissions(self):
+        """Charge buttons/actions are allowed in draft/sent and blocked in confirmed sale without edit approval."""
+        order = self._create_sale_order()
+        self.assertTrue(order.ks_can_add_charges)
+
+        order.action_quotation_sent()
+        self.assertTrue(order.ks_can_add_charges)
+
+        order.action_confirm()
+        self.assertEqual(order.state, 'sale')
+        self.assertFalse(order.ks_can_add_charges)
+
+        with self.assertRaises(UserError):
+            order.action_add_cash_handling_charge()
+        with self.assertRaises(UserError):
+            order.action_add_transfer_charge()
 
