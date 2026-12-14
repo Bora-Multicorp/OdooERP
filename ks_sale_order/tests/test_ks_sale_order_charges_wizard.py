@@ -223,3 +223,112 @@ class TestKsSaleOrderChargesWizard(TransactionCase):
         with self.assertRaises(UserError):
             order.action_add_transfer_charge()
 
+    def test_08_foreign_currency_transfer_charge_totals_and_invoice(self):
+        """AED 160 transfer charge on USD SO (rate 3.674) must add 43.55 USD to SO totals and invoice."""
+        aed_company = self.env['res.company'].create({
+            'name': 'Test AED Charges Company',
+            'currency_id': self.aed.id,
+            'ks_enable_shipping_cash_charges': True,
+            'ks_transfer_charge_amount': 160.0,
+            'ks_transfer_charge_currency_id': self.aed.id,
+        })
+        warehouse = self.env['stock.warehouse'].create({
+            'name': 'Test AED Charges Warehouse',
+            'code': 'TAC',
+            'company_id': aed_company.id,
+        })
+        pricelist_usd = self.env['product.pricelist'].create({
+            'name': 'AED Co USD Pricelist',
+            'currency_id': self.usd.id,
+            'company_id': aed_company.id,
+        })
+        order = self.env['sale.order'].with_company(aed_company).create({
+            'partner_id': self.customer.id,
+            'company_id': aed_company.id,
+            'warehouse_id': warehouse.id,
+            'pricelist_id': pricelist_usd.id,
+            'currency_id': self.usd.id,
+            'is_exchange': True,
+            'rate': 3.674,
+            'order_line': [
+                (0, 0, {
+                    'product_id': self.product.id,
+                    'product_uom_qty': 500.0,
+                    'price_unit': 310.0,
+                    'tax_id': [(5, 0, 0)],
+                }),
+                (0, 0, {
+                    'product_id': self.product.id,
+                    'product_uom_qty': 1.0,
+                    'price_unit': 155.0,
+                    'tax_id': [(5, 0, 0)],
+                }),
+            ],
+        })
+
+        wiz = self._open_wizard(order.action_add_transfer_charge())
+        self.assertAlmostEqual(wiz.transfer_charge_amount, 160.0)
+        self.assertEqual(wiz.transfer_charge_currency_id, self.aed)
+        wiz.action_confirm()
+
+        transfer_line = order.order_line.filtered(lambda l: l.is_transfer_charge)
+        self.assertEqual(len(transfer_line), 1)
+        self.assertAlmostEqual(transfer_line.price_unit, 160.0, places=2)
+        self.assertAlmostEqual(transfer_line.price_subtotal, 43.55, places=2)
+        self.assertAlmostEqual(order.amount_untaxed, 155198.55, places=2)
+        self.assertAlmostEqual(order.amount_total, 155198.55, places=2)
+        self.assertAlmostEqual(order.tax_totals['base_amount_currency'], 155198.55, places=2)
+        self.assertAlmostEqual(order.tax_totals['total_amount_currency'], 155198.55, places=2)
+        inv_vals = transfer_line._prepare_invoice_line()
+        self.assertAlmostEqual(inv_vals['price_unit'], 43.55, places=2)
+
+    def test_09_foreign_currency_fixed_cash_handling_totals(self):
+        """Fixed AED cash handling charge on USD SO must convert for SO totals and tax_totals."""
+        aed_company = self.env['res.company'].create({
+            'name': 'Test AED Cash Charges Company',
+            'currency_id': self.aed.id,
+            'ks_enable_shipping_cash_charges': True,
+            'ks_cash_handling_charge_type': 'fixed',
+            'ks_cash_handling_charge_value': 160.0,
+            'ks_cash_handling_charge_currency_id': self.aed.id,
+        })
+        warehouse = self.env['stock.warehouse'].create({
+            'name': 'Test AED Cash Charges Warehouse',
+            'code': 'TAC2',
+            'company_id': aed_company.id,
+        })
+        pricelist_usd = self.env['product.pricelist'].create({
+            'name': 'AED Co Cash USD Pricelist',
+            'currency_id': self.usd.id,
+            'company_id': aed_company.id,
+        })
+        order = self.env['sale.order'].with_company(aed_company).create({
+            'partner_id': self.customer.id,
+            'company_id': aed_company.id,
+            'warehouse_id': warehouse.id,
+            'pricelist_id': pricelist_usd.id,
+            'currency_id': self.usd.id,
+            'is_exchange': True,
+            'rate': 3.674,
+            'order_line': [(0, 0, {
+                'product_id': self.product.id,
+                'product_uom_qty': 10.0,
+                'price_unit': 100.0,
+                'tax_id': [(5, 0, 0)],
+            })],
+        })
+
+        wiz = self._open_wizard(order.action_add_cash_handling_charge())
+        wiz.action_confirm()
+
+        cash_line = order.order_line.filtered(lambda l: l.is_cash_handling_charge)
+        self.assertEqual(len(cash_line), 1)
+        self.assertAlmostEqual(cash_line.price_subtotal, 43.55, places=2)
+        self.assertAlmostEqual(order.amount_untaxed, 1043.55, places=2)
+        self.assertAlmostEqual(order.amount_total, 1043.55, places=2)
+        self.assertAlmostEqual(order.tax_totals['base_amount_currency'], 1043.55, places=2)
+        self.assertAlmostEqual(order.tax_totals['total_amount_currency'], 1043.55, places=2)
+        inv_vals = cash_line._prepare_invoice_line()
+        self.assertAlmostEqual(inv_vals['price_unit'], 43.55, places=2)
+
+
