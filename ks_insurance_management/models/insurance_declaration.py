@@ -108,6 +108,7 @@ class InsuranceDeclaration(models.Model):
     @api.depends(
         'policy_id',
         'policy_id.company_id',
+        'policy_id.policy_type',
         'policy_id.additional_company_ids',
         'policy_id.is_category_marine',
     )
@@ -121,7 +122,7 @@ class InsuranceDeclaration(models.Model):
                 rec.allowed_company_ids = all_companies
                 continue
             companies = policy.company_id
-            if policy.is_category_marine:
+            if policy.is_category_marine and policy.policy_type == 'floater':
                 companies |= policy.additional_company_ids
             rec.allowed_company_ids = companies
 

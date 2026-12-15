@@ -80,7 +80,7 @@
               <field name="company_id" groups="base.group_multi_company"
                      readonly="state != 'draft'"/>
               <field name="additional_company_ids" widget="many2many_tags"
-                     invisible="not is_category_marine and not is_category_fire"
+                     invisible="not is_category_fire and (not is_category_marine or policy_type != 'floater')"
                      readonly="state != 'draft'"/>
               <field name="property_ids" widget="many2many_tags" string="Collateral Security"
                      readonly="state != 'draft'"/>

@@ -69,7 +69,7 @@ class InsurancePolicy(models.Model):
         string='Additional Company',
         domain="[('id', '!=', company_id)]",
         help='Additional companies covered under this policy alongside the main company '
-             '(applicable to Marine and Fire categories).',
+             '(applicable to Marine Floater and Fire policies).',
     )
     insurance_company_id = fields.Many2one(
         'insurance.company',
@@ -900,10 +900,9 @@ class InsurancePolicy(models.Model):
 
     @api.onchange('insurance_type_id', 'policy_type')
     def _onchange_clear_additional_multicompany(self):
-        if not self.is_category_marine and not self.is_category_fire:
+        if not self.is_category_fire and not (self.is_category_marine and self.policy_type == 'floater'):
             self.additional_company_ids = [(5, 0, 0)]
-            self.additional_warehouse_id = False
-        elif not self.is_category_fire or self.policy_type != 'individual':
+        if not self.is_category_fire or self.policy_type != 'individual':
             self.additional_warehouse_id = False
 
     @api.depends('initial_sum_insured', 'warehouse_id', 'additional_warehouse_id',
