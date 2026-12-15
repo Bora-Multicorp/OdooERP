@@ -85,6 +85,11 @@ class TestPartnerBankPayment(TransactionCase):
         self.assertNotIn(self.untrusted_bank, payment.available_partner_bank_ids)
         self.assertEqual(payment.partner_bank_id, self.trusted_bank)
 
+        # Posting must succeed without raising check_company error on account.move.partner_bank_id
+        payment.with_context(skip_payment_approval=True).action_post()
+        self.assertIn(payment.state, ('in_process', 'paid'))
+        self.assertEqual(payment.move_id.partner_bank_id, self.trusted_bank)
+
     def test_02_untrust_hides_bank_on_draft_payment(self):
         payment = self.env['account.payment'].with_user(self.user).with_company(self.company_2).create({
             'payment_type': 'outbound',
