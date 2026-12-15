@@ -33,5 +33,17 @@
     </record>
 
     </data>
+
+    <data>
+        <record model="ir.module.category" id="module_category_generate_imei">
+            <field name="name">IMEI Generation</field>
+            <field name="sequence">62</field>
+        </record>
+        <record id="group_generate_imei" model="res.groups">
+            <field name="name">Generate IMEI</field>
+            <field name="category_id" ref="ks_product_master.module_category_generate_imei"/>
+            <field name="comment">Users in this group can see and use the "Generate IMEI" option on stock moves.</field>
+        </record>
+    </data>
 </odoo>
  

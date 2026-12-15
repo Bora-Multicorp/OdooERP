@@ -1,7 +1,7 @@
 # -- coding: utf-8 --
 import base64
 import io
-from odoo.exceptions import ValidationError, UserError
+from odoo.exceptions import ValidationError, UserError, AccessError
 from odoo import models, fields, api, _
 
 try:
@@ -233,6 +233,8 @@ class StockMove(models.Model):
 
     def action_open_generate_imei_wizard(self):
         self.ensure_one()
+        if not self.env.su and not self.env.user.has_group("ks_product_master.group_generate_imei"):
+            raise AccessError(_("You do not have permission to generate IMEIs."))
         is_dual = bool(self.show_IMEI_field2 or self.is_product_dual_sim)
         return {
             "name": _("Generate IMEI"),
