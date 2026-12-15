@@ -19,9 +19,6 @@
     <t t-if="object.declaration_type == 'marine'">
         Declaration type: <strong>Marine</strong> (sales value).
     </t>
-    <t t-else="">
-        Declaration type: <strong>Fire &amp; Burglary</strong> (average inventory value).
-    </t>
     <br/><br/>
     Declaration amount: <strong><t t-out="format_amount(object.declaration_amount, object.policy_id.currency_id) or ''"/></strong>
     <br/><br/>

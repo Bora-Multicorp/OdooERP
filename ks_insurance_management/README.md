@@ -14,12 +14,12 @@
 
 ## 📋 Overview
 
-**KS Insurance Management** helps you manage insurance policies, declarations, and reports in one place. Create **individual** or **floater** policies, record **Marine** and **Fire & Burglary** declarations, generate PDF reports, and link policies to **Accounting payments**—with multi-company and multi-currency support.
+**KS Insurance Management** helps you manage insurance policies, declarations, and reports in one place. Create **individual** or **floater** policies, record **Marine** declarations, generate PDF reports, and link policies to **Accounting payments**—with multi-company and multi-currency support.
 
 | Feature | Description |
 |--------|-------------|
 | **Policies** | Individual & floater policies with types (Marine, Fire & Burglary, Miscellaneous) |
-| **Declarations** | Marine (sales value) & Fire & Burglary (inventory value) with email & PDF |
+| **Declarations** | Marine (sales value) with email & PDF |
 | **Reports** | Fire & Burglary, Marine, and Miscellaneous insurance reports |
 | **Payments** | Create a policy directly from an Accounting payment (premium → policy) |
 | **Automation** | Auto-expire policies and 30-day expiry reminders |
@@ -56,7 +56,6 @@ The module aligns with the functional requirements document and report formats u
 | **Miscellaneous report** | Policies with category `is_misc`; report in menu |
 | **Marine declarations** – Sales value (incl. GST), configurable, email draft | Declaration Type Marine; sales from posted invoices; email template + PDF |
 | **Marine declaration format (xlsx)** | Declaration Letter PDF: invoice-wise table (Sr. no, Invoice No., Invoice date, Invoice value), Total, Balance Sum Insured |
-| **Fire & Burglary declarations** – Inventory per warehouse | Declaration Type Fire & Burglary; warehouse; average inventory value |
 | **F&B Report** | Fire & Burglary Report (Policy No., Type, Company, Insurer, Sum Insured, Premium, Avg Inventory, Expiry, Status) |
 | **Marine Report** – Applicability, Balance Sum Insured | Marine Insurance Report; EXIM/Domestic/Both/Russia; balance column; last two columns reference only |
 | **Sum insured reset on expiry** | Mark as Expired sets Marine balance to 0; status = Expired |
@@ -73,7 +72,7 @@ Reference files in `static/Files/`: **Insurance Module Details (1).docx** (requi
 | **Policy** | One insurance contract: type, insurer, sum insured, premium, dates, status (Active/Expired). |
 | **Individual** | Policy covering a single risk/location. |
 | **Floater** | Policy covering multiple warehouses; at least one **Covered Location** must be selected. |
-| **Declaration** | Statement sent to insurer: **Marine** = sales value for a period; **Fire & Burglary** = average inventory value for a warehouse. |
+| **Declaration** | Statement sent to insurer: **Marine** = sales value for a period. |
 | **Balance Sum Insured** | (Marine) Remaining cover after declarations deduct from sum insured. |
 | **Insurance Type** | e.g. Marine, Fire & Burglary; linked to a **Category** (Fire, Marine, GMC, etc.). |
 
@@ -115,7 +114,7 @@ Insurance
 
 - **Insurance → Configuration → Insurance Types**
 - Link each type to a **Category**.
-- Set **Is Marine Insurance** and/or **Is Fire & Burglary** so policies appear in the right reports and declaration types.
+- Set **Is Marine Insurance** and/or **Is Fire & Burglary** so policies appear in the right reports (and Marine declarations).
 - **Marine Applicability:** EXIM / Domestic / Both / Russia Only.
 
 ### Insurance Companies & Agents
@@ -171,10 +170,9 @@ Insurance
 ### Create a Declaration
 
 1. **Insurance → Declarations → All Declarations** → **Create**
-2. **Policy**, **Declaration Type** (Marine / Fire & Burglary), **Date From**, **Date To**, **Company**
+2. **Policy**, **Declaration Type** (Marine), **Date From**, **Date To**, **Company**
 3. **Marine:** Sales Amount and Declaration Amount are computed from **posted customer invoices** in the period (editable). Set **Marine Applicability** if needed.
-4. **Fire & Burglary:** Select **Warehouse**; Average Inventory Value and Declaration Amount are computed from **stock valuation** for that warehouse.
-5. Save (status = **Draft**). **Date To** must be ≥ **Date From**.
+4. Save (status = **Draft**). **Date To** must be ≥ **Date From**.
 
 ### Confirm, Email, Print
 
@@ -189,7 +187,7 @@ Insurance
 **Who:** Insurance User or Administrator
 
 1. **Insurance → Declarations → Bulk Declaration Download**
-2. **Date From**, **Date To**, **Declaration Type** (Marine / Fire & Burglary / Both), **Companies**
+2. **Date From**, **Date To**, **Declaration Type** (Marine), **Companies**
 3. **Generate & Download** → Creates draft declarations for all matching active policies (or reuses existing ones) and opens one **Declaration Letter** PDF.
 
 ---

@@ -19,12 +19,11 @@
         <sheet>
           <field name="allowed_company_ids" invisible="1"/>
           <field name="is_company_selectable" invisible="1"/>
-          <field name="allowed_warehouse_ids" invisible="1"/>
           <div class="oe_title"><h1><field name="name" readonly="1"/></h1></div>
           <group>
             <group string="Declaration Details">
               <field name="policy_id"
-                     domain="['|', ('is_category_fire', '=', True), ('is_category_marine', '=', True)]"/>
+                     domain="[('is_category_marine', '=', True)]"/>
               <field name="insurance_type_id" readonly="1"/>
               <field name="declaration_type"
                      readonly="policy_id"
@@ -39,9 +38,6 @@
             <group string="Amount Details">
               <field name="sales_amount" invisible="declaration_type != 'marine'"/>
               <field name="marine_applicability" invisible="declaration_type != 'marine'"/>
-              <field name="warehouse_id" invisible="declaration_type != 'fire_burglary'"
-                     domain="[('id', 'in', allowed_warehouse_ids)]"/>
-              <field name="avg_inventory_value" invisible="declaration_type != 'fire_burglary'"/>
               <field name="declaration_amount" readonly="state != 'draft'"/>
               <field name="email_to"/>
             </group>
@@ -79,7 +75,6 @@
         <field name="insurance_type_id"/>
         <field name="company_id" groups="base.group_multi_company"/>
         <filter name="marine" string="Marine" domain="[('declaration_type','=','marine')]"/>
-        <filter name="fire_burglary" string="Fire &amp; Burglary" domain="[('declaration_type','=','fire_burglary')]"/>
         <separator/>
         <filter name="draft" string="Draft" domain="[('state','=','draft')]"/>
         <filter name="confirmed" string="Confirmed" domain="[('state','=','confirmed')]"/>

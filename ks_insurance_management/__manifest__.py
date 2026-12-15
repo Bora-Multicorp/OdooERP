@@ -11,7 +11,7 @@
         - Insurance policies (individual & floater) with types and categories
         - Insurance companies and agents
         - Marine, Fire & Burglary, and Miscellaneous reports
-        - Declarations (marine sales / fire & burglary inventory) with email and PDF
+        - Declarations (marine sales) with email and PDF
         - Payment-linked policy creation and expiry reminders
         - Multi-company and multi-currency support
         - Record rules and access rights for User and Administrator roles

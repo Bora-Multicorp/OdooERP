@@ -174,7 +174,7 @@
 
     <!-- ── FIRE &amp; BURGLARY POLICIES ────────────────────────────────── -->
 
-    <!-- 4. Fire &amp; Burglary Combined — ACTIVE (has 1 declaration) -->
+    <!-- 4. Fire &amp; Burglary Combined — ACTIVE -->
     <record id="demo_pol_fire_burglary" model="insurance.policy">
         <field name="policy_number">UIB/FB/2025/003456</field>
         <field name="company_id" ref="base.main_company"/>
@@ -310,7 +310,7 @@
     </record>
 
     <!-- ================================================================== -->
-    <!--  INSURANCE DECLARATIONS (4)                                         -->
+    <!--  INSURANCE DECLARATIONS (3)                                         -->
     <!--  Tests all 3 states: Draft · Confirmed · Sent                       -->
     <!-- ================================================================== -->
 
@@ -357,20 +357,6 @@
         <field name="email_to">declarations@newindia.co.in</field>
         <field name="state">draft</field>
         <field name="notes">First fortnight March 2026. Click Confirm to deduct balance from marine policy.</field>
-    </record>
-
-    <!-- 4. Fire &amp; Burglary — January 2026 — SENT -->
-    <record id="demo_decl_fb_jan" model="insurance.declaration">
-        <field name="policy_id" ref="demo_pol_fire_burglary"/>
-        <field name="company_id" ref="base.main_company"/>
-        <field name="declaration_type">fire_burglary</field>
-        <field name="date_from">2026-01-01</field>
-        <field name="date_to">2026-01-31</field>
-        <field name="avg_inventory_value">18500000</field>
-        <field name="declaration_amount">18500000</field>
-        <field name="email_to">policy@uiic.co.in</field>
-        <field name="state">sent</field>
-        <field name="notes">January 2026 inventory declaration — main warehouse. Avg stock Rs 1,85,00,000. Sent 05-Feb-2026.</field>
     </record>
 
 </odoo>
