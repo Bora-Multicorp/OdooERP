@@ -20,6 +20,32 @@ _PROTECTED_FINANCIAL_FIELDS = (
 )
 
 
+def _get_partner_company_ids(partner):
+    """Return company IDs configured on ``partner`` / its commercial partner via ``company_ids``."""
+    ids_set = set()
+    if not partner:
+        return ids_set
+    partner_sudo = partner.sudo()
+    if 'company_ids' in partner_sudo._fields:
+        ids_set |= set(partner_sudo.company_ids.ids)
+        if partner_sudo.commercial_partner_id:
+            ids_set |= set(partner_sudo.commercial_partner_id.company_ids.ids)
+    elif partner_sudo.company_id:
+        ids_set.add(partner_sudo.company_id.id)
+    return ids_set
+
+
+def _get_allowed_partner_bank_company_ids(partner, company):
+    """Return allowed bank company IDs for a partner, including multi-company ``company_ids``."""
+    allowed = {False}
+    if company:
+        allowed.add(company.id)
+        if 'parent_ids' in company._fields:
+            allowed |= set(company.parent_ids.ids)
+    allowed |= _get_partner_company_ids(partner)
+    return allowed
+
+
 class VendorPaymentApprovalLine(models.Model):
     _inherit = 'vendor.payment.approval.line'
 
@@ -163,12 +189,7 @@ class AccountPayment(models.Model):
                 if not partner:
                     pay.available_partner_bank_ids = self.env['res.partner.bank']
                     continue
-                partner_company_ids = set()
-                if 'company_ids' in partner._fields:
-                    partner_company_ids |= set(partner.company_ids.ids)
-                    if partner.commercial_partner_id:
-                        partner_company_ids |= set(partner.commercial_partner_id.company_ids.ids)
-                allowed_company_ids = partner_company_ids | {False, pay.company_id.id}
+                allowed_company_ids = _get_allowed_partner_bank_company_ids(partner, pay.company_id)
                 pay.available_partner_bank_ids = partner.bank_ids.sudo().filtered(
                     lambda x: x.allow_out_payment and x.company_id.id in allowed_company_ids
                 )._origin
@@ -1434,3 +1455,70 @@ class AccountPayment(models.Model):
                 payment._create_payment_done_activities()
             except Exception as e:
                 _logger.warning("Error running delayed payment done activities for payment %s: %s", payment.id, e)
+
+
+class AccountMove(models.Model):
+    _inherit = 'account.move'
+
+    partner_bank_id = fields.Many2one(
+        check_company=False,
+    )
+
+    @api.depends('bank_partner_id')
+    def _compute_partner_bank_id(self):
+        for move in self:
+            if not move.is_inbound() and move.bank_partner_id:
+                allowed = _get_allowed_partner_bank_company_ids(move.bank_partner_id, move.company_id)
+                bank_ids = move.bank_partner_id.bank_ids.sudo().filtered(
+                    lambda bank: bank.allow_out_payment and bank.company_id.id in allowed
+                )
+                move.partner_bank_id = bank_ids[:1]._origin
+            else:
+                super(AccountMove, move)._compute_partner_bank_id()
+
+    @api.constrains('partner_bank_id', 'company_id', 'partner_id')
+    def _check_partner_bank_company_ids(self):
+        for move in self:
+            bank = move.partner_bank_id
+            if not bank or not move.company_id:
+                continue
+            bank_partner_companies = _get_partner_company_ids(bank.partner_id)
+            move_company_tree = {move.company_id.id}
+            if 'parent_ids' in move.company_id._fields:
+                move_company_tree |= set(move.company_id.parent_ids.ids)
+
+            if bank_partner_companies:
+                if bank_partner_companies & move_company_tree:
+                    continue
+            elif not bank.company_id or bank.company_id.id in move_company_tree:
+                continue
+
+            if (
+                move.partner_id
+                and bank.partner_id.commercial_partner_id == move.partner_id.commercial_partner_id
+                and (_get_partner_company_ids(move.partner_id) & move_company_tree)
+            ):
+                continue
+            raise ValidationError(_(
+                'Incompatible companies on records:\n'
+                '- "%(move)s" belongs to company "%(move_company)s" and "Recipient Bank" '
+                '(%(bank)s) belongs to another company.',
+                move=move.display_name,
+                move_company=move.company_id.display_name,
+                bank=bank.display_name,
+            ))
+
+
+class AccountPaymentRegister(models.TransientModel):
+    _inherit = 'account.payment.register'
+
+    def _get_batch_available_partner_banks(self, batch_result, journal):
+        payment_values = batch_result['payment_values']
+        if payment_values['payment_type'] == 'inbound':
+            return journal.bank_account_id
+        company = min(batch_result['lines'].company_id, key=lambda c: len(c.sudo().parent_ids))
+        partner = batch_result['lines'].partner_id
+        allowed = _get_allowed_partner_bank_company_ids(partner, company)
+        return partner.bank_ids.sudo().filtered(
+            lambda x: x.allow_out_payment and x.company_id.id in allowed
+        )._origin
