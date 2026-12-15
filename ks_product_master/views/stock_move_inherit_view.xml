@@ -17,7 +17,7 @@
                            invisible="not is_product_dual_sim"/>
                 </xpath>
                 <xpath expr="//widget[@name='generate_serials']" position="after">
-                    <button name="action_open_generate_imei_wizard" type="object" string="Generate IMEI" class="btn btn-link" invisible="not hide_imei_fields"/>
+                    <button name="action_open_generate_imei_wizard" type="object" string="Generate IMEI" class="btn btn-link" invisible="not hide_imei_fields" groups="ks_product_master.group_generate_imei"/>
                 </xpath>
                 <xpath expr="//widget[@name='import_lots']" position="after">
                     <button name="action_open_upload_csv_wizard" type="object" string="Upload File" class="btn btn-link" invisible="not display_import_lot"/>
