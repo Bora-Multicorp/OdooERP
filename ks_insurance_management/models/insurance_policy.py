@@ -248,8 +248,7 @@ class InsurancePolicy(models.Model):
     is_fire_burglary = fields.Boolean(
         related='insurance_type_id.is_fire_burglary',
         store=True,
-        help='Indicates this is a Fire & Burglary insurance policy. '
-             'These policies require inventory-based declarations.',
+        help='Indicates this is a Fire & Burglary insurance policy.',
     )
     is_misc = fields.Boolean(
         related='insurance_category_id.is_misc',
@@ -285,8 +284,7 @@ class InsurancePolicy(models.Model):
         'policy_id',
         string='Declarations',
         help='Periodic declarations submitted to the insurer. '
-             'Marine policies require monthly/weekly sales declarations; '
-             'Fire & Burglary require inventory declarations.',
+             'Marine policies require monthly/weekly sales declarations.',
     )
     renewal_history_ids = fields.One2many(
         'insurance.policy.renewal.history',
@@ -1299,7 +1297,7 @@ class InsurancePolicy(models.Model):
         pass
 
     def _get_avg_inventory(self):
-        """Used by declaration reports to get current inventory value."""
+        """Used by Fire & Burglary reports to get current inventory value."""
         self.ensure_one()
         total = 0.0
         if self.policy_type == 'individual' and (self.warehouse_id or self.additional_warehouse_id):
@@ -1319,11 +1317,10 @@ class InsurancePolicy(models.Model):
 
     def action_view_declarations(self):
         self.ensure_one()
-        if not self.is_category_fire and not self.is_category_marine:
+        if not self.is_category_marine:
             raise UserError(
-                _("Declarations are only allowed for policies under the Fire or Marine category.")
+                _("Declarations are only allowed for policies under the Marine category.")
             )
-        allowed_type = 'fire_burglary' if self.is_category_fire else 'marine'
         return {
             'type': 'ir.actions.act_window',
             'name': 'Declarations',
@@ -1332,7 +1329,7 @@ class InsurancePolicy(models.Model):
             'domain': [('policy_id', '=', self.id)],
             'context': {
                 'default_policy_id': self.id,
-                'default_declaration_type': allowed_type,
+                'default_declaration_type': 'marine',
                 'default_company_id': self.company_id.id,
             },
         }

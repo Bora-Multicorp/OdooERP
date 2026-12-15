@@ -378,15 +378,6 @@
                 &#8377; <t t-esc="'{:,.2f}'.format(o.policy_id.balance_sum_insured)"/>
               </p>
             </t>
-            <t t-if="o.declaration_type == 'fire_burglary'">
-              <p>We hereby declare that the average inventory value held at
-                <strong><t t-esc="o.warehouse_id.name or ''"/></strong>
-                for the period <strong><t t-esc="o.date_from"/></strong> to
-                <strong><t t-esc="o.date_to"/></strong> amounts to
-                <strong>&#8377; <t t-esc="'{:,.2f}'.format(o.declaration_amount)"/></strong>
-                under Policy No. <strong><t t-esc="o.policy_id.policy_number "/></strong>.
-              </p>
-            </t>
             <p>Kindly acknowledge receipt of this declaration.</p>
             <br/>
             <p>Yours faithfully,<br/>

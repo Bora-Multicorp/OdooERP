@@ -21,9 +21,9 @@ class InsuranceDeclaration(models.Model):
         string='Policy',
         required=True,
         ondelete='cascade',
-        domain="['|', ('is_category_fire', '=', True), ('is_category_marine', '=', True)]",
+        domain="[('is_category_marine', '=', True)]",
         help='The insurance policy against which this declaration is being submitted. '
-             'Only Fire or Marine category policies are applicable.',
+             'Only Marine category policies are applicable.',
     )
     insurance_type_id = fields.Many2one(
         related='policy_id.insurance_type_id',
@@ -47,23 +47,16 @@ class InsuranceDeclaration(models.Model):
         compute='_compute_is_company_selectable',
         string='Is Company Selectable',
     )
-    allowed_warehouse_ids = fields.Many2many(
-        'stock.warehouse',
-        compute='_compute_allowed_warehouse_ids',
-        string='Allowed Warehouses',
-    )
     declaration_type = fields.Selection([
-        ('marine', 'Marine'), ('fire_burglary', 'Fire & Burglary'),
-    ], string='Declaration Type', required=True,
-        help='Marine: declaration based on sales turnover (invoices) for the period.\n'
-             'Fire & Burglary: declaration based on average inventory value held at a warehouse.',
+        ('marine', 'Marine'),
+    ], string='Declaration Type', required=True, default='marine',
+        help='Marine: declaration based on sales turnover (invoices) for the period.',
     )
     date_from = fields.Date(
         string='Date From',
         required=True,
         help='Start date of the declaration period. '
-             'For Marine: sales invoices from this date are included. '
-             'For Fire & Burglary: inventory is valued as of this date range.',
+             'For Marine: sales invoices from this date are included.',
     )
     date_to = fields.Date(
         string='Date To',
@@ -86,24 +79,11 @@ class InsuranceDeclaration(models.Model):
              'Both – All shipments.\n'
              'Russia Only – Specific to Russia trade route.',
     )
-    warehouse_id = fields.Many2one(
-        'stock.warehouse',
-        string='Warehouse',
-        help='The warehouse whose inventory value is used for a Fire & Burglary declaration. '
-             'Auto-populated from the policy\'s covered location.',
-    )
-    avg_inventory_value = fields.Float(
-        string='Average Inventory Value',
-        help='Current stock-on-hand value at the selected warehouse, '
-             'computed as: Σ (qty × standard price) for all products in stock. '
-             'Used as the declaration amount for Fire & Burglary.',
-    )
     declaration_amount = fields.Float(
         string='Declaration Amount',
         tracking=True,
         help='The amount being declared to the insurer for this period.\n'
              'Marine: equals the total sales amount (incl. GST).\n'
-             'Fire & Burglary: equals the average inventory value at the warehouse.\n'
              'For Marine policies, confirming this declaration will deduct this amount '
              'from the policy\'s Balance Sum Insured.',
     )
@@ -129,10 +109,7 @@ class InsuranceDeclaration(models.Model):
         'policy_id',
         'policy_id.company_id',
         'policy_id.additional_company_ids',
-        'policy_id.additional_warehouse_id',
-        'policy_id.additional_warehouse_id.company_id',
         'policy_id.is_category_marine',
-        'policy_id.is_category_fire',
     )
     def _compute_allowed_company_ids(self):
         all_companies = None
@@ -144,10 +121,8 @@ class InsuranceDeclaration(models.Model):
                 rec.allowed_company_ids = all_companies
                 continue
             companies = policy.company_id
-            if policy.is_category_marine or policy.is_category_fire:
+            if policy.is_category_marine:
                 companies |= policy.additional_company_ids
-                if policy.is_category_fire and policy.additional_warehouse_id.company_id:
-                    companies |= policy.additional_warehouse_id.company_id
             rec.allowed_company_ids = companies
 
     @api.depends('policy_id', 'allowed_company_ids')
@@ -161,36 +136,10 @@ class InsuranceDeclaration(models.Model):
             selectable_companies = rec.allowed_company_ids & user_companies
             rec.is_company_selectable = len(selectable_companies) > 1
 
-    @api.depends(
-        'policy_id',
-        'policy_id.policy_type',
-        'policy_id.warehouse_id',
-        'policy_id.additional_warehouse_id',
-        'policy_id.floater_location_ids',
-        'policy_id.is_category_fire',
-    )
-    def _compute_allowed_warehouse_ids(self):
-        all_warehouses = None
-        for rec in self:
-            policy = rec.policy_id
-            if not policy or not policy.is_category_fire:
-                if all_warehouses is None:
-                    all_warehouses = self.env['stock.warehouse'].search([])
-                rec.allowed_warehouse_ids = all_warehouses
-                continue
-            if policy.policy_type == 'floater':
-                rec.allowed_warehouse_ids = (
-                    policy.floater_location_ids | policy.warehouse_id | policy.additional_warehouse_id
-                )
-            else:
-                rec.allowed_warehouse_ids = policy.warehouse_id | policy.additional_warehouse_id
-
     def _get_allowed_declaration_type(self, policy):
-        """Return the allowed declaration_type for a Fire or Marine policy, else False."""
+        """Return the allowed declaration_type for a Marine policy, else False."""
         if not policy or not policy.insurance_type_id:
             return False
-        if policy.is_category_fire:
-            return 'fire_burglary'
         if policy.is_category_marine:
             return 'marine'
         return False
@@ -198,11 +147,9 @@ class InsuranceDeclaration(models.Model):
     def _reset_policy_derived_fields(self):
         """Clear fields populated from a policy when no valid policy is selected."""
         self.declaration_type = False
-        self.warehouse_id = False
         self.marine_applicability = False
         self.email_to = False
         self.sales_amount = 0.0
-        self.avg_inventory_value = 0.0
         self.declaration_amount = 0.0
         self.company_id = self.env.company
 
@@ -222,8 +169,8 @@ class InsuranceDeclaration(models.Model):
                 'warning': {
                     'title': _('Invalid Insurance Category'),
                     'message': _(
-                        "Policy '%s' is not under the Fire or Marine insurance category. "
-                        "Declarations are only allowed for Fire or Marine policies."
+                        "Policy '%s' is not under the Marine insurance category. "
+                        "Declarations are only allowed for Marine policies."
                     ) % policy_name,
                 }
             }
@@ -235,36 +182,11 @@ class InsuranceDeclaration(models.Model):
             if policy.insurance_company_id and policy.insurance_company_id.email
             else False
         )
-        if allowed_type == 'marine':
-            self.warehouse_id = False
-            self.avg_inventory_value = 0.0
-            self.marine_applicability = (
-                policy.insurance_type_id.marine_applicability
-                if policy.insurance_type_id.marine_applicability
-                else False
-            )
-        elif allowed_type == 'fire_burglary':
-            self.marine_applicability = False
-            self.sales_amount = 0.0
-            if policy.policy_type == 'floater' and policy.floater_location_ids:
-                matching_wh = policy.floater_location_ids.filtered(
-                    lambda w: w.company_id == policy.company_id
-                )
-                self.warehouse_id = matching_wh[0] if matching_wh else policy.floater_location_ids[0]
-                if (
-                    not matching_wh
-                    and self.warehouse_id.company_id
-                    and self.warehouse_id.company_id in self.allowed_company_ids
-                ):
-                    self.company_id = self.warehouse_id.company_id
-            elif policy.warehouse_id:
-                self.warehouse_id = policy.warehouse_id
-            elif policy.additional_warehouse_id:
-                self.warehouse_id = policy.additional_warehouse_id
-                if policy.additional_warehouse_id.company_id:
-                    self.company_id = policy.additional_warehouse_id.company_id
-            else:
-                self.warehouse_id = False
+        self.marine_applicability = (
+            policy.insurance_type_id.marine_applicability
+            if policy.insurance_type_id.marine_applicability
+            else False
+        )
         if self.date_from and self.date_to:
             self._onchange_compute_amounts()
 
@@ -279,7 +201,7 @@ class InsuranceDeclaration(models.Model):
                 'warning': {
                     'title': _('Invalid Insurance Category'),
                     'message': _(
-                        "Declarations are only allowed for Fire or Marine policies."
+                        "Declarations are only allowed for Marine policies."
                     ),
                 }
             }
@@ -299,35 +221,12 @@ class InsuranceDeclaration(models.Model):
                 }
             }
 
-    @api.onchange('company_id')
-    def _onchange_company_id_warehouse(self):
-        if (
-            self.policy_id
-            and self.company_id
-            and self.declaration_type == 'fire_burglary'
-            and self.policy_id.is_category_fire
-        ):
-            if not self.warehouse_id or self.warehouse_id.company_id != self.company_id:
-                matching = self.allowed_warehouse_ids.filtered(
-                    lambda w: w.company_id == self.company_id
-                )
-                if matching:
-                    self.warehouse_id = matching[0]
-
-    @api.onchange('warehouse_id')
-    def _onchange_warehouse_id_company(self):
-        if self.warehouse_id and self.policy_id and self.policy_id.is_category_fire:
-            if self.warehouse_id.company_id in self.allowed_company_ids:
-                self.company_id = self.warehouse_id.company_id
-
-    @api.onchange('declaration_type', 'date_from', 'date_to', 'warehouse_id', 'company_id')
+    @api.onchange('declaration_type', 'date_from', 'date_to', 'company_id')
     def _onchange_compute_amounts(self):
         if not self.date_from or not self.date_to:
             return
         if self.declaration_type == 'marine':
             self._compute_marine_sales()
-        elif self.declaration_type == 'fire_burglary':
-            self._compute_avg_inventory()
 
     def _compute_marine_sales(self):
         if not self.company_id:
@@ -349,15 +248,6 @@ class InsuranceDeclaration(models.Model):
             else:
                 total -= inv.amount_total
         self.sales_amount = total
-        self.declaration_amount = total
-
-    def _compute_avg_inventory(self):
-        if not self.warehouse_id or not self.warehouse_id.lot_stock_id:
-            return
-        quants = self.env['stock.quant'].sudo().search(
-            [('location_id', 'child_of', self.warehouse_id.lot_stock_id.id)])
-        total = sum(q.quantity * q.product_id.standard_price for q in quants)
-        self.avg_inventory_value = total
         self.declaration_amount = total
 
     def _get_marine_invoice_lines(self):
@@ -406,7 +296,7 @@ class InsuranceDeclaration(models.Model):
             allowed_type = rec._get_allowed_declaration_type(policy)
             if not allowed_type:
                 raise ValidationError(
-                    _("Policy '%(policy)s' has category '%(category)s'. Declarations are only allowed for Fire or Marine policies.") % {
+                    _("Policy '%(policy)s' has category '%(category)s'. Declarations are only allowed for Marine policies.") % {
                         'policy': policy.policy_number or policy.display_name,
                         'category': policy.insurance_category_id.name or _('None'),
                     }
@@ -421,8 +311,8 @@ class InsuranceDeclaration(models.Model):
                     }
                 )
 
-    @api.constrains('policy_id', 'company_id', 'warehouse_id', 'declaration_type')
-    def _check_policy_company_and_warehouse(self):
+    @api.constrains('policy_id', 'company_id', 'declaration_type')
+    def _check_policy_company(self):
         for rec in self:
             if not rec.policy_id:
                 continue
@@ -433,25 +323,13 @@ class InsuranceDeclaration(models.Model):
                         'policy': rec.policy_id.policy_number or rec.policy_id.display_name,
                     }
                 )
-            if (
-                rec.declaration_type == 'fire_burglary'
-                and rec.policy_id.is_category_fire
-                and rec.warehouse_id
-                and rec.warehouse_id not in rec.allowed_warehouse_ids
-            ):
-                raise ValidationError(
-                    _("Warehouse '%(wh)s' is not selected on policy '%(policy)s'.") % {
-                        'wh': rec.warehouse_id.name,
-                        'policy': rec.policy_id.policy_number or rec.policy_id.display_name,
-                    }
-                )
 
     def action_confirm(self):
         for rec in self:
             allowed_type = rec._get_allowed_declaration_type(rec.policy_id)
             if not allowed_type:
                 raise UserError(
-                    _("Declarations are only allowed for Fire or Marine policies.")
+                    _("Declarations are only allowed for Marine policies.")
                 )
             if rec.declaration_type != allowed_type:
                 raise UserError(

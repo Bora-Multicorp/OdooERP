@@ -94,8 +94,7 @@ class InsuranceType(models.Model):
     )
     is_fire_burglary = fields.Boolean(
         string='Is Fire & Burglary',
-        help='Check this if policies of this type are Fire and/or Burglary insurance. '
-             'These policies require inventory-value-based periodic declarations.',
+        help='Check this if policies of this type are Fire and/or Burglary insurance.',
     )
     active = fields.Boolean(
         default=True,

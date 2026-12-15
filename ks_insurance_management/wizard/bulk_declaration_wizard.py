@@ -12,8 +12,7 @@ class BulkDeclarationWizard(models.TransientModel):
         string='Date From',
         required=True,
         help='Start date of the declaration period. '
-             'For Marine declarations: all posted customer invoices from this date are included. '
-             'For Fire & Burglary: inventory value is calculated as of this date range.',
+             'For Marine declarations: all posted customer invoices from this date are included.',
     )
     date_to = fields.Date(
         string='Date To',
@@ -23,12 +22,8 @@ class BulkDeclarationWizard(models.TransientModel):
     )
     declaration_type = fields.Selection([
         ('marine', 'Marine'),
-        ('fire_burglary', 'Fire & Burglary'),
-        ('both', 'Both'),
-    ], string='Declaration Type', required=True, default='both',
-        help='Marine: generates declarations based on sales turnover for each active marine policy.\n'
-             'Fire & Burglary: generates declarations based on inventory value for each active F&B policy.\n'
-             'Both: generates declarations for all active Marine and Fire & Burglary policies at once.',
+    ], string='Declaration Type', required=True, default='marine',
+        help='Marine: generates declarations based on sales turnover for each active marine policy.',
     )
     company_ids = fields.Many2many(
         'res.company',
@@ -48,59 +43,34 @@ class BulkDeclarationWizard(models.TransientModel):
         self.ensure_one()
         created = self.env['insurance.declaration']
         for company in self.company_ids:
-            types = []
-            if self.declaration_type in ('marine', 'both'):
-                types.append('marine')
-            if self.declaration_type in ('fire_burglary', 'both'):
-                types.append('fire_burglary')
-            for dtype in types:
-                domain = [
-                    '|',
+            domain = [
+                '|',
+                ('company_id', '=', company.id),
+                ('additional_company_ids', 'in', [company.id]),
+                ('state', '=', 'active'),
+                ('is_category_marine', '=', True),
+            ]
+            policies = self.env['insurance.policy'].search(domain)
+            for policy in policies:
+                existing = self.env['insurance.declaration'].search([
+                    ('policy_id', '=', policy.id),
                     ('company_id', '=', company.id),
-                    ('additional_company_ids', 'in', [company.id]),
-                    ('state', '=', 'active'),
-                ]
-                if dtype == 'marine':
-                    domain.append(('is_category_marine', '=', True))
+                    ('date_from', '=', self.date_from),
+                    ('date_to', '=', self.date_to),
+                    ('declaration_type', '=', 'marine'),
+                ], limit=1)
+                if not existing:
+                    decl = self.env['insurance.declaration'].create({
+                        'policy_id': policy.id,
+                        'company_id': company.id,
+                        'declaration_type': 'marine',
+                        'date_from': self.date_from,
+                        'date_to': self.date_to,
+                    })
+                    decl._compute_marine_sales()
+                    created |= decl
                 else:
-                    domain.append(('is_category_fire', '=', True))
-                policies = self.env['insurance.policy'].search(domain)
-                for policy in policies:
-                    existing = self.env['insurance.declaration'].search([
-                        ('policy_id', '=', policy.id),
-                        ('company_id', '=', company.id),
-                        ('date_from', '=', self.date_from),
-                        ('date_to', '=', self.date_to),
-                        ('declaration_type', '=', dtype),
-                    ], limit=1)
-                    if not existing:
-                        decl = self.env['insurance.declaration'].create({
-                            'policy_id': policy.id,
-                            'company_id': company.id,
-                            'declaration_type': dtype,
-                            'date_from': self.date_from,
-                            'date_to': self.date_to,
-                        })
-                        if dtype == 'marine':
-                            decl._compute_marine_sales()
-                        elif dtype == 'fire_burglary':
-                            if policy.floater_location_ids:
-                                matching_wh = policy.floater_location_ids.filtered(
-                                    lambda w: w.company_id == company
-                                )
-                                decl.warehouse_id = matching_wh[0] if matching_wh else policy.floater_location_ids[0]
-                            elif (
-                                policy.is_category_fire
-                                and policy.additional_warehouse_id
-                                and policy.additional_warehouse_id.company_id == company
-                            ):
-                                decl.warehouse_id = policy.additional_warehouse_id
-                            elif policy.warehouse_id:
-                                decl.warehouse_id = policy.warehouse_id
-                            decl._compute_avg_inventory()
-                        created |= decl
-                    else:
-                        created |= existing
+                    created |= existing
         if not created:
             raise UserError("No active policies found for the selected criteria.")
         report = self.env['ir.actions.report'].search(
