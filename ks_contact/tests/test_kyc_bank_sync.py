@@ -285,6 +285,29 @@ class TestKycBankSync(TransactionCase):
         with self.assertRaises(AccessError):
             self.env['res.bank'].with_user(self.end_user).create({'name': 'Axis Test', 'ifsc_code': 'TSTU0000066'})
 
+        # User with Allow Adding Bank & IFSC group CAN create res.bank (even without base.group_system)
+        allow_bank_group = self.env.ref('ks_contact.group_allow_add_bank_ifsc', raise_if_not_found=False)
+        if allow_bank_group:
+            bank_creator_user = self.env['res.users'].create({
+                'name': 'Bank IFSC Creator User',
+                'login': 'bank_ifsc_creator_user',
+                'email': 'bank_ifsc_creator@example.com',
+                'company_id': self.company.id,
+                'company_ids': [(4, self.company.id)],
+                'groups_id': [(6, 0, [self.acc_user_group.id, allow_bank_group.id])],
+            })
+            self.assertTrue(
+                self.env['res.bank'].with_user(bank_creator_user).create({
+                    'name': 'Allowed Group Bank',
+                    'ifsc_code': 'TSTG0000077',
+                }).exists()
+            )
+            allowed_view = self.env['res.partner.bank'].with_user(bank_creator_user).get_view(view_type='form')
+            allowed_doc = etree.fromstring(allowed_view['arch'])
+            allowed_bank_node = allowed_doc.xpath("//field[@name='bank_id']")[0]
+            allowed_opts = ast.literal_eval(allowed_bank_node.get('options') or '{}')
+            self.assertFalse(allowed_opts.get('no_create'))
+
         # Admin CAN create res.bank
         created = self.env['res.bank'].with_user(self.admin_user).create({
             'name': 'Axis Admin Bank',

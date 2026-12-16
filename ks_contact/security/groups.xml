@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data>
+        <!-- Security Group: Allow Adding Bank & IFSC -->
+        <!-- Uses hidden category so it appears under Technical / Groups and Access Profiles -->
+        <record id="group_allow_add_bank_ifsc" model="res.groups">
+            <field name="name">Allow Adding Bank &amp; IFSC</field>
+            <field name="category_id" ref="base.module_category_hidden"/>
+            <field name="comment">Users in this group can create new Bank and IFSC master records (res.bank) when adding or editing bank accounts.</field>
+        </record>
+
+        <!-- Automatically grant Allow Adding Bank & IFSC to System Administrators -->
+        <record id="base.group_system" model="res.groups">
+            <field name="implied_ids" eval="[(4, ref('ks_contact.group_allow_add_bank_ifsc'))]"/>
+        </record>
+    </data>
+</odoo>

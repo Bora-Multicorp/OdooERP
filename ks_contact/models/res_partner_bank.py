@@ -350,7 +350,7 @@ class ResPartnerBank(models.Model):
     @api.model
     def get_view(self, view_id=None, view_type='form', **options):
         res = super().get_view(view_id=view_id, view_type=view_type, **options)
-        if view_type == 'form' and not self.env.user.has_group('base.group_system'):
+        if view_type == 'form' and not self.env['res.bank']._user_can_create_bank():
             doc = etree.fromstring(res['arch'])
             updated = False
             for node in doc.xpath("//field[@name='bank_id']"):
