@@ -10,6 +10,7 @@
     'depends': ['l10n_in','base', 'contacts', 'account', 'accountant', 'purchase', 'sale', 'sale_management', 'survey', 'case_sensitive_widget', 'sh_survey_matrix_adv','base_multi_company', 'ks_contact_access_rights','ks_sale_order'],
     # always loaded
     'data': [
+        'security/groups.xml',
         'security/ir.model.access.csv',
         'security/kyc_approval_rules.xml',
         'data/master_data.xml',
