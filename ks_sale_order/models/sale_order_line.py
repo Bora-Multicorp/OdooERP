@@ -2,6 +2,7 @@
 
 import logging
 from odoo import api, fields, models, _
+from odoo.tools import float_compare
 
 _logger = logging.getLogger(__name__)
 
@@ -114,7 +115,11 @@ class SaleOrderLine(models.Model):
             line.is_cash_handling_charge = is_cash
             line.is_transfer_charge = is_transfer
 
-    @api.depends('product_id', 'product_uom', 'product_uom_qty', 'order_id.pricelist_id', 'order_id.currency_id', 'order_id.rate', 'order_id.is_exchange')
+    @api.depends(
+        'product_id', 'product_uom', 'product_uom_qty',
+        'ks_transfer_charge_currency_id', 'ks_cash_handling_charge_type', 'ks_cash_handling_charge_currency_id',
+        'order_id.pricelist_id', 'order_id.currency_id', 'order_id.rate', 'order_id.is_exchange',
+    )
     def _compute_price_unit(self):
         super()._compute_price_unit()
         for line in self:
@@ -132,39 +137,81 @@ class SaleOrderLine(models.Model):
         elif self.is_cash_handling_charge:
             self._ks_set_cash_handling_charge_price()
 
+    def _ks_sync_flat_charge_from_price_unit(self, charge_mode, stored_amount, charge_currency):
+        """Sync flat charge amount and description when price_unit is edited in SO currency."""
+        self.ensure_one()
+        order = self.order_id
+        so_currency = order._ks_get_so_currency()
+        entered_price = self.price_unit or 0.0
+
+        if charge_currency and so_currency and charge_currency != so_currency:
+            expected_so_price = order._ks_convert_charge_amount(
+                stored_amount or 0.0,
+                charge_currency,
+                so_currency,
+                order,
+            )
+            precision = so_currency.rounding or 0.01
+            if float_compare(entered_price, expected_so_price, precision_rounding=precision) == 0:
+                return None, None
+            flat_amount = order._ks_convert_charge_amount(
+                entered_price,
+                so_currency,
+                charge_currency,
+                order,
+            )
+        else:
+            flat_amount = entered_price
+
+        line_description, _converted = order._ks_prepare_flat_charge_values(
+            charge_mode, flat_amount, charge_currency
+        )
+        return flat_amount, line_description
+
     @api.onchange('price_unit')
     def _onchange_price_unit_update_charge_description(self):
         for line in self:
-            if not line.product_id or not line.order_id or not line.company_id.ks_enable_shipping_cash_charges:
+            company = line.company_id or (line.order_id and line.order_id.company_id)
+            if not line.product_id or not line.order_id or not company or not company.ks_enable_shipping_cash_charges:
                 continue
             if line.is_transfer_charge:
-                flat_amount = line.price_unit or 0.0
-                line.ks_transfer_charge_amount = flat_amount
                 charge_currency = (
                     line.ks_transfer_charge_currency_id
-                    or line.company_id.ks_transfer_charge_currency_id
-                    or line.company_id.currency_id
+                    or company.ks_transfer_charge_currency_id
+                    or company.currency_id
                 )
-                currency_name = charge_currency.name if charge_currency else (line.order_id.currency_id.name or '')
-                line.name = _("Transfer Charges (%(amount)g %(currency)s Flat)", amount=flat_amount, currency=currency_name)
+                stored_amount = line.ks_transfer_charge_amount or company.ks_transfer_charge_amount or 0.0
+                flat_amount, line_description = line._ks_sync_flat_charge_from_price_unit(
+                    'transfer', stored_amount, charge_currency
+                )
+                if flat_amount is not None:
+                    line.ks_transfer_charge_amount = flat_amount
+                    line.name = line_description
             elif line.is_cash_handling_charge:
-                charge_type = line.ks_cash_handling_charge_type or line.company_id.ks_cash_handling_charge_type or 'percentage'
+                charge_type = line.ks_cash_handling_charge_type or company.ks_cash_handling_charge_type or 'percentage'
                 if charge_type == 'fixed':
-                    val = line.price_unit or 0.0
-                    line.ks_cash_handling_charge_value = val
                     charge_currency = (
                         line.ks_cash_handling_charge_currency_id
-                        or line.company_id.ks_cash_handling_charge_currency_id
-                        or line.company_id.currency_id
+                        or company.ks_cash_handling_charge_currency_id
+                        or company.currency_id
                     )
-                    currency_name = charge_currency.name if charge_currency else (line.order_id.currency_id.name or '')
-                    line.name = _("Cash Handling Charges (%(amount)g %(currency)s Flat)", amount=val, currency=currency_name)
+                    stored_amount = (
+                        line.ks_cash_handling_charge_value
+                        if line.ks_cash_handling_charge_type
+                        else (company.ks_cash_handling_charge_value or company.ks_cash_handling_charge_pct or 0.0)
+                    )
+                    val, line_description = line._ks_sync_flat_charge_from_price_unit(
+                        'cash_handling', stored_amount, charge_currency
+                    )
+                    if val is not None:
+                        line.ks_cash_handling_charge_value = val
+                        line.name = line_description
 
     def _ks_set_transfer_charge_price(self):
         self.ensure_one()
         order = self.order_id
-        company = order.company_id
-        if not company.ks_enable_shipping_cash_charges:
+        company = self.company_id or order.company_id
+        if not company or not company.ks_enable_shipping_cash_charges:
             return
 
         flat_amount = (
@@ -177,17 +224,18 @@ class SaleOrderLine(models.Model):
             or company.ks_transfer_charge_currency_id
             or company.currency_id
         )
-        currency_name = charge_currency.name if charge_currency else (order.currency_id.name or '')
-        line_description = _("Transfer Charges (%(amount)g %(currency)s Flat)", amount=flat_amount, currency=currency_name)
+        line_description, converted_price_unit = order._ks_prepare_flat_charge_values(
+            'transfer', flat_amount, charge_currency
+        )
 
-        self.price_unit = flat_amount
+        self.price_unit = converted_price_unit
         self.name = line_description
 
     def _ks_set_cash_handling_charge_price(self):
         self.ensure_one()
         order = self.order_id
-        company = order.company_id
-        if not company.ks_enable_shipping_cash_charges:
+        company = self.company_id or order.company_id
+        if not company or not company.ks_enable_shipping_cash_charges:
             return
 
         charge_type = self.ks_cash_handling_charge_type or company.ks_cash_handling_charge_type or 'percentage'
@@ -203,80 +251,21 @@ class SaleOrderLine(models.Model):
                 or company.ks_cash_handling_charge_currency_id
                 or company.currency_id
             )
-            currency_name = charge_currency.name if charge_currency else (order.currency_id.name or '')
-            line_description = _("Cash Handling Charges (%(amount)g %(currency)s Flat)", amount=val, currency=currency_name)
-            charge_amount = val
+            line_description, charge_amount = order._ks_prepare_flat_charge_values(
+                'cash_handling', val, charge_currency
+            )
         else:
             base_amount = sum(
                 l.price_subtotal for l in order.order_line
                 if not l.display_type and not order._is_cash_handling_product(l.product_id) and not order._is_transfer_charge_product(l.product_id) and l.id != self.id
             )
             charge_amount = base_amount * (val / 100.0)
-            so_currency = order.pricelist_id.currency_id or order.currency_id or company.currency_id
+            so_currency = order._ks_get_so_currency()
             currency_name = so_currency.name if so_currency else ''
             line_description = _("Cash Handling Charges (%(pct)g%% - %(currency)s)", pct=val, currency=currency_name)
 
         self.price_unit = charge_amount
         self.name = line_description
-
-    def _ks_get_charge_currency(self):
-        """Return the configured currency for a foreign-currency charge line, or None."""
-        self.ensure_one()
-        order = self.order_id
-        company = self.company_id or (order and order.company_id)
-        if not order or not company or not company.ks_enable_shipping_cash_charges:
-            return None
-
-        if self.is_transfer_charge:
-            return (
-                self.ks_transfer_charge_currency_id
-                or company.ks_transfer_charge_currency_id
-                or company.currency_id
-            )
-        if self.is_cash_handling_charge:
-            charge_type = self.ks_cash_handling_charge_type or company.ks_cash_handling_charge_type or 'percentage'
-            if charge_type == 'fixed':
-                return (
-                    self.ks_cash_handling_charge_currency_id
-                    or company.ks_cash_handling_charge_currency_id
-                    or company.currency_id
-                )
-        return None
-
-    def _ks_get_converted_charge_price_unit(self):
-        """Convert flat charge price_unit from charge currency into order currency when they differ."""
-        self.ensure_one()
-        charge_currency = self._ks_get_charge_currency()
-        if not charge_currency:
-            return None
-
-        order = self.order_id
-        company = self.company_id or order.company_id
-        so_currency = order.currency_id or order.pricelist_id.currency_id or company.currency_id
-        if not so_currency or charge_currency == so_currency:
-            return None
-
-        return order._ks_convert_charge_amount(
-            self.price_unit or 0.0,
-            charge_currency,
-            so_currency,
-            order,
-        )
-
-    def _prepare_base_line_for_taxes_computation(self, **kwargs):
-        if 'price_unit' not in kwargs:
-            converted_price_unit = self._ks_get_converted_charge_price_unit()
-            if converted_price_unit is not None:
-                kwargs['price_unit'] = converted_price_unit
-        return super()._prepare_base_line_for_taxes_computation(**kwargs)
-
-    def _prepare_invoice_line(self, **optional_values):
-        res = super()._prepare_invoice_line(**optional_values)
-        if 'price_unit' not in optional_values:
-            converted_price_unit = self._ks_get_converted_charge_price_unit()
-            if converted_price_unit is not None:
-                res['price_unit'] = converted_price_unit
-        return res
 
     @api.depends(
         'product_uom_qty', 'discount', 'price_unit', 'tax_id',
@@ -285,7 +274,7 @@ class SaleOrderLine(models.Model):
         'order_id.pricelist_id', 'order_id.currency_id', 'order_id.rate', 'order_id.is_exchange',
     )
     def _compute_amount(self):
-        # Converted price_unit is injected in _prepare_base_line_for_taxes_computation().
+        # price_unit is already converted to the SO currency for flat charges.
         super()._compute_amount()
 
 
