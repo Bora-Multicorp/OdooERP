@@ -25,3 +25,4 @@ access_partner_approval_user_picker,partner.approval.user.picker.wizard,model_pa
 access_partner_approve_request_wizard,partner.approve.request.wizard,model_partner_approve_request_wizard,base.group_user,1,1,1,1
 access_partner_reject_request_wizard,partner.reject.request.wizard,model_partner_reject_request_wizard,base.group_user,1,1,1,1
 vendor.suspended.user,vendor.kyc.suspended.users,model_suspend_vendor_confirm_wizard,base.group_user,1,1,1,1
+access_res_bank_allow_add,res.bank.allow.add.ifsc,base.model_res_bank,ks_contact.group_allow_add_bank_ifsc,1,1,1,0

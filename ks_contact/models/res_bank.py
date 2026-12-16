@@ -27,9 +27,18 @@ class ResBank(models.Model):
         return super()._search_display_name(operator, value)
 
     @api.model
+    def _user_can_create_bank(self):
+        """Return True when current user may create res.bank (Bank & IFSC) records."""
+        user = self.env.user
+        return (
+            user.has_group('base.group_system')
+            or user.has_group('ks_contact.group_allow_add_bank_ifsc')
+        )
+
+    @api.model
     def name_create(self, name):
-        if not self.env.su and not self.env.user.has_group('base.group_system'):
-            raise AccessError(_("Only Administrators can create new Banks."))
+        if not self.env.su and not self._user_can_create_bank():
+            raise AccessError(_("Only authorised users can create new Banks."))
         return super().name_create(name)
 
     @api.model_create_multi
@@ -37,7 +46,7 @@ class ResBank(models.Model):
         if (
             not self.env.su
             and not self.env.context.get('install_mode')
-            and not self.env.user.has_group('base.group_system')
+            and not self._user_can_create_bank()
         ):
-            raise AccessError(_("Only Administrators can create new Banks."))
+            raise AccessError(_("Only authorised users can create new Banks."))
         return super().create(vals_list)
