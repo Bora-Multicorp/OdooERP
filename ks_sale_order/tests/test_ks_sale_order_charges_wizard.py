@@ -273,7 +273,9 @@ class TestKsSaleOrderChargesWizard(TransactionCase):
 
         transfer_line = order.order_line.filtered(lambda l: l.is_transfer_charge)
         self.assertEqual(len(transfer_line), 1)
-        self.assertAlmostEqual(transfer_line.price_unit, 160.0, places=2)
+        self.assertAlmostEqual(transfer_line.ks_transfer_charge_amount, 160.0, places=2)
+        self.assertIn('160 AED Flat', transfer_line.name)
+        self.assertAlmostEqual(transfer_line.price_unit, 43.55, places=2)
         self.assertAlmostEqual(transfer_line.price_subtotal, 43.55, places=2)
         self.assertAlmostEqual(order.amount_untaxed, 155198.55, places=2)
         self.assertAlmostEqual(order.amount_total, 155198.55, places=2)
@@ -323,6 +325,9 @@ class TestKsSaleOrderChargesWizard(TransactionCase):
 
         cash_line = order.order_line.filtered(lambda l: l.is_cash_handling_charge)
         self.assertEqual(len(cash_line), 1)
+        self.assertAlmostEqual(cash_line.ks_cash_handling_charge_value, 160.0, places=2)
+        self.assertIn('160 AED Flat', cash_line.name)
+        self.assertAlmostEqual(cash_line.price_unit, 43.55, places=2)
         self.assertAlmostEqual(cash_line.price_subtotal, 43.55, places=2)
         self.assertAlmostEqual(order.amount_untaxed, 1043.55, places=2)
         self.assertAlmostEqual(order.amount_total, 1043.55, places=2)
