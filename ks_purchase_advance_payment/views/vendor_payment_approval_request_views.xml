@@ -39,6 +39,7 @@
                         <group string="Request Details">
                             <field name="approval_type" readonly="state != 'draft'" options="{'no_create': True}"/>
 <!--                            <field name="assigned_approver_id" readonly="state != 'draft'" options="{'no_create': True}"/>-->
+                            <field name="po_amount_total" string="PO Total" widget="monetary" readonly="1"/>
                             <field name="purchase_tds_amount" widget="monetary" readonly="1"/>
                             <field name="amount_for_approval" widget="monetary" readonly="state != 'draft'"/>
                             <field name="request_user_id"/>
@@ -47,7 +48,6 @@
                         </group>
                         <group string="Purchase Order Info">
                             <field name="partner_id" string="Vendor" readonly="1"/>
-                            <field name="po_amount_total" string="PO Total" widget="monetary" readonly="1"/>
                             <field name="currency_id" invisible="1"/>
                             <field name="po_state" string="PO Status" readonly="1"/>
                             <field name="remark" widget="html" readonly="state != 'draft'" required="approval_type == 'part_payment'"/>
@@ -190,6 +190,17 @@
                                     <field name="document_number" string="Document Number"/>
                                     <field name="document_attachment" string="Attachment" widget="binary" filename="document_filename"/>
                                     <field name="document_filename" column_invisible="1"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Order Line" name="order_line">
+                            <field name="po_order_line_ids" readonly="1" nolabel="1">
+                                <list create="0" edit="0" delete="0" no_open="1">
+                                    <field name="currency_id" column_invisible="1"/>
+                                    <field name="product_id" string="Product" options="{'no_open': True}"/>
+                                    <field name="product_qty" string="Qty"/>
+                                    <field name="ks_price_unit_incl" string="Unit Price (Incl. Tax)"/>
+                                    <field name="price_total" string="Amount (Incl. Tax)" widget="monetary"/>
                                 </list>
                             </field>
                         </page>
