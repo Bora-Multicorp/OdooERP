@@ -1327,6 +1327,29 @@ class AccountMove(models.Model):
                 return True
         return False
 
+    def should_show_aed_conversion(self):
+        """Return True only when AED conversion should be displayed on the invoice PDF:
+        customer is in Dubai/HK, invoice currency is not already AED, and either the
+        company currency is AED or the linked sale order explicitly converts to AED.
+        """
+        self.ensure_one()
+        if not self.currency_id or self.currency_id.name == 'AED':
+            return False
+        if not self.is_dubai_or_hk_customer():
+            return False
+        company_currency = self.company_id.currency_id
+        if company_currency and company_currency.name == 'AED':
+            return True
+        sale_order = self.get_sale_order_info()
+        if (
+            sale_order
+            and getattr(sale_order, 'is_exchange', False)
+            and getattr(sale_order, 'ks_exchange_currency_id', False)
+            and sale_order.ks_exchange_currency_id.name == 'AED'
+        ):
+            return True
+        return False
+
     def get_aed_conversion_info(self):
         """Calculate AED conversion info for Commercial Invoice when customer is from Dubai or Hong Kong."""
         self.ensure_one()
