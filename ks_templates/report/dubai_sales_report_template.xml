@@ -259,7 +259,7 @@
                                     <td style="border-left:1px solid #000; padding:1px;border-right:1px solid #000; padding:1px;border-top:1px solid #000; padding:1px;" colspan="3">Other Reference(s)</td>
                                 </tr>
                                 <tr>
-                                    <td style="border-right:1px solid #000; padding:1px;"><strong t-esc="doc.name or ''"/></td>
+                                    <td style="border-right:1px solid #000; padding:1px;"><strong t-esc="doc.client_order_ref or ''"/></td>
                                     <td style="border-right:1px solid #000; padding:1px;" colspan="3"><strong t-esc="doc.ks_other_reference or ''"/></td>
                                 </tr>
                                 <tr>
@@ -475,6 +475,8 @@
                             A/c No.: <t t-esc="inv_bank_info['acc_number']"/><br/>
                             Branch &amp; IFS Code: <t t-esc="inv_bank_info['city']"/><t t-if="inv_bank_info['ifsc_code']"> (<t t-esc="inv_bank_info['ifsc_code']"/>)</t><br/>
                             SWIFT Code: <t t-esc="inv_bank_info['swift_code']"/><br/>
+                            AD Code: <t t-esc="inv_bank_info['ad_code']"/><br/>
+                            Branch Sol ID: <t t-esc="inv_bank_info['branch_sol_id']"/><br/>
                             <div style="border-top:1px solid #000; height:1px; margin-top:8px; margin-bottom:4px;"/>
                              <div style="text-align:right;">
                                  <t t-if="doc.company_id.name">for <strong><t t-esc="doc.company_id.name or ''"/></strong></t>
