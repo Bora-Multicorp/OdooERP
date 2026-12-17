@@ -135,6 +135,7 @@ class TestAccountMove(KsTemplatesCommon):
         self.assertIn('ad_code', bank_info)
         self.assertIn('swift_code', bank_info)
         self.assertIn('branch', bank_info)
+        self.assertIn('branch_sol_id', bank_info)
         self.assertIn('bank_name', bank_info)
         self.assertIn('acc_number', bank_info)
         self.assertIn('ifsc_code', bank_info)
@@ -426,6 +427,52 @@ class TestAccountMove(KsTemplatesCommon):
 
         # Total qty should still only count regular line (10.0)
         self.assertEqual(self.invoice.get_printable_total_qty(), 10.0)
+
+    def test_get_export_line_description_and_without_description(self):
+        """Test export invoice line description places [code] after name and before description,
+        and omits description lines when include_description=False.
+        """
+        line = self.invoice.invoice_line_ids[0]
+        line.product_id.default_code = 'Z1N2000A336'
+        if hasattr(line.product_id, 'part_code'):
+            line.product_id.part_code = False
+        if hasattr(line.product_id.product_tmpl_id, 'part_code'):
+            line.product_id.product_tmpl_id.part_code = False
+
+        line.name = '[Z1N2000A336] Apple macbook pro max m5(silver,36/2tb, loose , fresh)\nmade in india description'
+
+        with_desc = self.invoice.get_export_line_description(line, include_description=True)
+        self.assertEqual(
+            with_desc,
+            'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[Z1N2000A336]\nmade in india description',
+        )
+
+        without_desc = self.invoice.get_export_line_description(line, include_description=False)
+        self.assertEqual(
+            without_desc,
+            'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[Z1N2000A336]',
+        )
+
+        # Part code takes priority over default_code
+        if hasattr(line.product_id, 'part_code'):
+            line.product_id.part_code = 'PART-999'
+        elif hasattr(line.product_id.product_tmpl_id, 'part_code'):
+            line.product_id.product_tmpl_id.part_code = 'PART-999'
+
+        with_part = self.invoice.get_export_line_description(line, include_description=True)
+        self.assertEqual(
+            with_part,
+            'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[PART-999]\nmade in india description',
+        )
+
+    def test_get_all_buyer_order_references(self):
+        """Test buyer order reference prefers linked SO client_order_ref and falls back to invoice ref."""
+        self.invoice.ref = 'INV-REF-001'
+        self.assertEqual(self.invoice.get_all_buyer_order_references(), 'INV-REF-001')
+
+        self.sale_order.client_order_ref = 'AELPO/26/0031'
+        self.invoice.invoice_line_ids[0].sale_line_ids = self.sale_order.order_line[0]
+        self.assertEqual(self.invoice.get_all_buyer_order_references(), 'AELPO/26/0031')
 
 
 

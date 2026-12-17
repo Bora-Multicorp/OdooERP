@@ -790,6 +790,21 @@ class AccountMove(models.Model):
             return ''
         return ', '.join(sale_orders.mapped('name'))
 
+    def get_all_buyer_order_references(self):
+        """Return comma-separated Customer Reference (client_order_ref) from linked
+        sale orders, falling back to invoice Customer Reference (ref).
+        """
+        self.ensure_one()
+        sale_orders = self.get_all_sale_orders()
+        refs = list(dict.fromkeys(
+            so.client_order_ref.strip()
+            for so in sale_orders
+            if so.client_order_ref and so.client_order_ref.strip()
+        ))
+        if refs:
+            return ', '.join(refs)
+        return (self.ref or '').strip()
+
     def get_purchase_order_info(self):
         """Get purchase order information from invoice — returns the first linked PO."""
         self.ensure_one()
@@ -952,6 +967,69 @@ class AccountMove(models.Model):
                 return code_prefix
         else:
             return f"{code_prefix} {name}"
+
+    def get_export_line_description(self, line, include_description=True):
+        """Return export invoice line text with [part_code or default_code] placed
+        immediately after the product name (first line) and before any product description.
+
+        When include_description is False (Export Invoice Without GST), only the
+        product name with its trailing [code] is returned without subsequent description lines.
+        """
+        line = line.sudo()
+        raw_name = (line.name or '').strip()
+        product = line.product_id.sudo() if line.product_id else False
+
+        if not product:
+            if not include_description and '\n' in raw_name:
+                return raw_name.split('\n', 1)[0].strip()
+            return raw_name
+
+        tmpl = product.product_tmpl_id.sudo() if (hasattr(product, 'product_tmpl_id') and product.product_tmpl_id) else False
+
+        # 1. Check variant's part_code, then fallback to template's part_code
+        part_code = (getattr(product, 'part_code', False) or '').strip()
+        if not part_code and tmpl:
+            part_code = (getattr(tmpl, 'part_code', False) or '').strip()
+
+        # 2. Check variant's default_code, then fallback to template's default_code
+        default_code = (getattr(product, 'default_code', False) or '').strip()
+        if not default_code and tmpl:
+            default_code = (getattr(tmpl, 'default_code', False) or '').strip()
+
+        code = part_code or default_code
+        if code.startswith('[') and code.endswith(']'):
+            code = code[1:-1].strip()
+
+        if not raw_name:
+            prod_name = (getattr(product, 'display_name', False) or getattr(product, 'name', '') or '').strip()
+            first_line = prod_name.split('\n', 1)[0].strip()
+            rest = ''
+        else:
+            parts = raw_name.split('\n', 1)
+            first_line = parts[0].strip()
+            rest = parts[1].strip() if len(parts) > 1 else ''
+
+        match = re.match(r'^\s*\[(.*?)\][ \t]*(.*)', first_line)
+        if match:
+            leading_code = match.group(1).strip()
+            first_line = match.group(2).strip()
+            if not code:
+                code = leading_code
+
+        if code:
+            code_suffix = f"[{code}]"
+            if first_line and not first_line.endswith(code_suffix):
+                header = f"{first_line}{code_suffix}"
+            elif first_line:
+                header = first_line
+            else:
+                header = code_suffix
+        else:
+            header = first_line
+
+        if include_description and rest:
+            return f"{header}\n{rest}" if header else rest
+        return header
 
 
 

@@ -6,6 +6,7 @@ EMPTY_BANK_INFO = {
     'ad_code': '',
     'swift_code': '',
     'branch': '',
+    'branch_sol_id': '',
     'bank_name': '',
     'acc_number': '',
     'ifsc_code': '',
@@ -46,6 +47,11 @@ def extract_bank_info_dict(bank_rec):
         'branch': (
             (getattr(bank, 'branch', None) or getattr(bank, 'branch_sol_id', None) if bank else None)
             or (getattr(journal, 'branch', None) or getattr(journal, 'branch_sol_id', None) if journal else None)
+            or ''
+        ),
+        'branch_sol_id': (
+            (getattr(bank, 'branch_sol_id', None) if bank else None)
+            or (getattr(journal, 'branch_sol_id', None) if journal else None)
             or ''
         ),
         'city': (getattr(bank, 'city', None) if bank else None) or '',

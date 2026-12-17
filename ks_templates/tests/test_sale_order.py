@@ -75,6 +75,7 @@ class TestSaleOrder(KsTemplatesCommon):
         self.assertIn('ad_code', bank_info)
         self.assertIn('swift_code', bank_info)
         self.assertIn('branch', bank_info)
+        self.assertIn('branch_sol_id', bank_info)
         self.assertIn('bank_name', bank_info)
         self.assertIn('acc_number', bank_info)
         self.assertIn('ifsc_code', bank_info)
@@ -95,6 +96,7 @@ class TestSaleOrder(KsTemplatesCommon):
             'ifsc_code': 'ADCB0001',
             'swift_code': 'ADCBAEAA',
             'bank_ad_code': 'AD-123',
+            'branch_sol_id': 'SOL-456',
             'branch': 'Main Branch',
         })
         partner_bank = self.env['res.partner.bank'].create({
@@ -109,6 +111,7 @@ class TestSaleOrder(KsTemplatesCommon):
         self.assertEqual(bank_info['swift_code'], 'ADCBAEAA')
         self.assertEqual(bank_info['ifsc_code'], 'ADCB0001')
         self.assertEqual(bank_info['ad_code'], 'AD-123')
+        self.assertEqual(bank_info['branch_sol_id'], 'SOL-456')
         self.assertEqual(bank_info['branch'], 'Main Branch')
         self.assertEqual(bank_info['city'], 'Dubai')
 
