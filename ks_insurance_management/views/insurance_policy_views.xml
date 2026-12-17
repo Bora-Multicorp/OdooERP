@@ -79,8 +79,9 @@
               <field name="agent_id" readonly="state != 'draft'"/>
               <field name="company_id" groups="base.group_multi_company"
                      readonly="state != 'draft'"/>
+              <field name="company_id" groups="!base.group_multi_company" invisible="1"/>
               <field name="additional_company_ids" widget="many2many_tags"
-                     invisible="not is_category_fire and (not is_category_marine or policy_type != 'floater')"
+                     invisible="policy_type != 'floater'"
                      readonly="state != 'draft'"/>
               <field name="property_ids" widget="many2many_tags" string="Collateral Security"
                      readonly="state != 'draft'"/>
@@ -119,13 +120,12 @@
           <group invisible="policy_type != 'individual' or (not is_marine and not is_fire_burglary)"
                  string="Warehouse Coverage">
             <field name="warehouse_id" readonly="state != 'draft'"
+                   domain="[('company_id', '=', company_id)]"
                    help="The warehouse this policy covers. Marine: balance reduces as goods are shipped out. Fire &amp; Burglary: balance = Sum Insured minus current stock value here."/>
-            <field name="additional_warehouse_id"
-                   invisible="not is_category_fire"
-                   readonly="state != 'draft'"/>
           </group>
           <group invisible="policy_type != 'floater'" string="Floater Covered Locations">
             <field name="floater_location_ids" widget="many2many_tags" nolabel="1"
+                   domain="['|', ('company_id', '=', company_id), ('company_id', 'in', additional_company_ids)]"
                    readonly="state != 'draft'"/>
           </group>
           <notebook>
