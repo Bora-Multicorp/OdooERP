@@ -128,6 +128,11 @@ class VendorPaymentApprovalRequest(models.Model):
         string='Documents',
         copy=False,
     )
+    po_order_line_ids = fields.Many2many(
+        'purchase.order.line',
+        string='Order Lines',
+        compute='_compute_po_order_line_ids',
+    )
     doc_vendor_bill = fields.Boolean(
         string='Vendor Bill',
         default=True,
@@ -219,6 +224,22 @@ class VendorPaymentApprovalRequest(models.Model):
     def _compute_ks_is_requester(self):
         for rec in self:
             rec.ks_is_requester = rec.request_user_id == self.env.user
+
+    @api.depends(
+        'purchase_order_id',
+        'purchase_order_id.order_line',
+        'purchase_order_id.order_line.display_type',
+        'purchase_order_id.order_line.product_id',
+        'purchase_order_id.order_line.ks_is_advance_line',
+    )
+    def _compute_po_order_line_ids(self):
+        for rec in self:
+            if rec.purchase_order_id:
+                rec.po_order_line_ids = rec.purchase_order_id.order_line.filtered(
+                    lambda l: not l.display_type and l.product_id and not l.ks_is_advance_line
+                )
+            else:
+                rec.po_order_line_ids = False
 
     @api.depends('state', 'approval_line_ids.state', 'approval_line_ids.user_id',
                  'approval_line_ids.approver_type')
