@@ -68,8 +68,7 @@ class InsurancePolicy(models.Model):
         'company_id',
         string='Additional Company',
         domain="[('id', '!=', company_id)]",
-        help='Additional companies covered under this policy alongside the main company '
-             '(applicable to Marine Floater and Fire policies).',
+        help='Additional companies covered under this Floater policy alongside the main company.',
     )
     insurance_company_id = fields.Many2one(
         'insurance.company',
@@ -94,8 +93,10 @@ class InsurancePolicy(models.Model):
     floater_location_ids = fields.Many2many(
         'stock.warehouse',
         string='Covered Locations',
+        domain="['|', ('company_id', '=', company_id), ('company_id', 'in', additional_company_ids)]",
         help='Applicable only for Floater policies. '
-             'Select all warehouse locations covered under this single floater policy.',
+             'Select all warehouse locations covered under this single floater policy '
+             'from Company and Additional Companies.',
     )
     property_ids = fields.Many2many(
         'insurance.property',
@@ -108,16 +109,11 @@ class InsurancePolicy(models.Model):
     warehouse_id = fields.Many2one(
         'stock.warehouse',
         string='Warehouse',
+        domain="[('company_id', '=', company_id)]",
         help='For individual policies: the warehouse this policy covers.\n'
              'Marine: Sum Insured reduces as goods are shipped out from this warehouse '
              '(excluding same-premises transfers).\n'
              'Fire & Burglary: Balance Sum Insured = Sum Insured minus current stock value here.',
-    )
-    additional_warehouse_id = fields.Many2one(
-        'stock.warehouse',
-        string='Warehouse of additional company',
-        domain="[('company_id', 'in', additional_company_ids)]",
-        help='For Fire policies: the covered warehouse belonging to an Additional Company.',
     )
 
     # ── Original policy limit (manually entered at creation, never auto-changed) ──────────
@@ -181,9 +177,10 @@ class InsurancePolicy(models.Model):
         string='Balance Sum Insured',
         compute='_compute_balance_sum_insured',
         store=False,
-        help='Fire & Burglary: Sum Insured minus the current inventory value at the '
-             'covered warehouse. Reflects how much coverage is available above the '
-             'stock currently held (increases when goods ship out, decreases when stock arrives).\n'
+        help='Fire & Burglary: Sum Insured minus the current inventory value '
+             '(including purchase GST) at the covered warehouse(es). Reflects how much '
+             'coverage is available above the stock currently held (increases when goods '
+             'ship out, decreases when stock arrives).\n'
              'Marine: not applicable — use Remaining Sum Insured instead.\n'
              'Returns 0 when the policy is expired.',
     )
@@ -889,24 +886,34 @@ class InsurancePolicy(models.Model):
     def _onchange_company_id_additional(self):
         if self.company_id and self.company_id in self.additional_company_ids:
             self.additional_company_ids = [(3, self.company_id.id)]
+        if self.warehouse_id and self.warehouse_id.company_id != self.company_id:
+            self.warehouse_id = False
+        self._filter_floater_locations_by_companies()
 
     @api.onchange('additional_company_ids')
     def _onchange_additional_company_ids(self):
-        if (
-            self.additional_warehouse_id
-            and self.additional_warehouse_id.company_id not in self.additional_company_ids
-        ):
-            self.additional_warehouse_id = False
+        self._filter_floater_locations_by_companies()
 
-    @api.onchange('insurance_type_id', 'policy_type')
+    def _filter_floater_locations_by_companies(self):
+        allowed_companies = self.company_id | self.additional_company_ids
+        if self.floater_location_ids:
+            valid = self.floater_location_ids.filtered(
+                lambda wh: wh.company_id in allowed_companies
+            )
+            if len(valid) != len(self.floater_location_ids):
+                self.floater_location_ids = [(6, 0, valid.ids)]
+
+    @api.onchange('policy_type')
     def _onchange_clear_additional_multicompany(self):
-        if not self.is_category_fire and not (self.is_category_marine and self.policy_type == 'floater'):
+        if self.policy_type != 'floater':
             self.additional_company_ids = [(5, 0, 0)]
-        if not self.is_category_fire or self.policy_type != 'individual':
-            self.additional_warehouse_id = False
+            self.floater_location_ids = [(5, 0, 0)]
+        else:
+            self.warehouse_id = False
 
-    @api.depends('initial_sum_insured', 'warehouse_id', 'additional_warehouse_id',
-                 'floater_location_ids', 'is_fire_burglary', 'state', 'policy_type')
+    @api.depends('initial_sum_insured', 'warehouse_id',
+                 'floater_location_ids', 'is_fire_burglary', 'state', 'policy_type',
+                 'company_id', 'additional_company_ids', 'currency_id')
     def _compute_balance_sum_insured(self):
         for rec in self:
             if not rec.is_fire_burglary or rec.state == 'expired':
@@ -914,32 +921,99 @@ class InsurancePolicy(models.Model):
             else:
                 rec.balance_sum_insured = rec._get_fb_balance()
 
-    def _get_fb_balance(self):
-        """
-        F&B balance_sum_insured = initial_sum_insured − current inventory value.
-
-        The sum_insured for F&B is NEVER reduced by shipments. Instead, the balance
-        shows how much coverage sits above the stock currently held in the warehouse:
-          • When inventory = 1 L and sum_insured = 2 L → balance = 1 L.
-          • When goods worth 50 K are shipped out, inventory drops to 50 K → balance = 1.5 L.
-        """
+    def _get_fb_warehouses(self):
+        """Return the stock.warehouse recordset covered by this Fire & Burglary policy."""
         self.ensure_one()
-        if self.policy_type == 'individual' and (self.warehouse_id or self.additional_warehouse_id):
-            warehouses = (self.warehouse_id | self.additional_warehouse_id).sudo()
-        elif self.policy_type == 'floater' and self.floater_location_ids:
-            warehouses = self.floater_location_ids.sudo()
-        else:
-            warehouses = self.env['stock.warehouse'].sudo().search(
-                [('company_id', '=', self.company_id.id)])
+        if self.policy_type == 'individual' and self.warehouse_id:
+            return self.warehouse_id.sudo()
+        if self.policy_type == 'floater' and self.floater_location_ids:
+            return self.floater_location_ids.sudo()
+        return self.env['stock.warehouse'].sudo().search(
+            [('company_id', '=', self.company_id.id)]
+        )
 
+    @api.model
+    def _get_quant_base_value(self, quant, wh_company):
+        """Return the tax-excluded stock valuation amount for a quant in wh_company."""
+        if 'value' in quant._fields and quant.company_id:
+            return quant.value
+        product = quant.product_id.with_company(wh_company)
+        if 'avg_cost' in product._fields:
+            if product.lot_valuated and quant.lot_id:
+                unit_cost = quant.lot_id.with_company(wh_company).avg_cost
+            else:
+                unit_cost = product.avg_cost
+            return quant.quantity * unit_cost
+        return quant.quantity * product.standard_price
+
+    def _apply_purchase_gst(self, product, base_value, company, currency):
+        """Apply the product's purchase taxes (GST) to a tax-excluded stock value."""
+        if base_value <= 0:
+            return 0.0
+        all_taxes = product.sudo().supplier_taxes_id
+        taxes = all_taxes._filter_taxes_by_company(company)
+        if not taxes and self.company_id and self.company_id != company:
+            taxes = all_taxes._filter_taxes_by_company(self.company_id)
+        if not taxes:
+            return currency.round(base_value) if currency else base_value
+        res = taxes.sudo().with_context(force_price_include=False).compute_all(
+            base_value,
+            currency=currency,
+            quantity=1.0,
+            product=product.sudo().with_company(company),
+            handle_price_include=False,
+        )
+        return res['total_included']
+
+    def _get_fb_inventory_value(self):
+        """Return total stock value (including purchase GST) across covered warehouses."""
+        self.ensure_one()
+        warehouses = self._get_fb_warehouses()
+        seen_quant_ids = set()
         total_inventory = 0.0
+        today = fields.Date.context_today(self)
+
         for wh in warehouses:
             if not wh.lot_stock_id:
                 continue
-            quants = self.env['stock.quant'].sudo().search(
-                [('location_id', 'child_of', wh.lot_stock_id.id)])
-            total_inventory += sum(q.quantity * q.product_id.standard_price for q in quants)
+            wh_company = wh.company_id or self.company_id
+            wh_currency = wh_company.currency_id or self.currency_id
+            quants = self.env['stock.quant'].sudo().search([
+                ('location_id', 'child_of', wh.lot_stock_id.id),
+                ('quantity', '!=', 0),
+            ])
 
+            product_totals = {}
+            for q in quants:
+                if q.id in seen_quant_ids:
+                    continue
+                seen_quant_ids.add(q.id)
+                q_val = self._get_quant_base_value(q, wh_company)
+                product_totals[q.product_id] = product_totals.get(q.product_id, 0.0) + q_val
+
+            wh_total = 0.0
+            for product, base_value in product_totals.items():
+                if base_value <= 0:
+                    continue
+                wh_total += self._apply_purchase_gst(product, base_value, wh_company, wh_currency)
+
+            if self.currency_id and wh_currency and wh_currency != self.currency_id:
+                wh_total = wh_currency._convert(wh_total, self.currency_id, self.company_id, today)
+            total_inventory += wh_total
+
+        return total_inventory
+
+    def _get_fb_balance(self):
+        """
+        F&B balance_sum_insured = initial_sum_insured − current inventory value (incl. purchase GST).
+
+        The sum_insured for F&B is NEVER reduced by shipments. Instead, the balance
+        shows how much coverage sits above the stock currently held in the warehouse(es):
+          • Uses each selected warehouse's actual stock valuation (in that warehouse's company).
+          • Applies each product's purchase GST rate (supplier_taxes_id).
+        """
+        self.ensure_one()
+        total_inventory = self._get_fb_inventory_value()
         return max(self.initial_sum_insured - total_inventory, 0.0)
 
     # ── Other computes ───────────────────────────────────────────────────────────────────
@@ -1296,23 +1370,9 @@ class InsurancePolicy(models.Model):
         pass
 
     def _get_avg_inventory(self):
-        """Used by Fire & Burglary reports to get current inventory value."""
+        """Used by Fire & Burglary reports to get current inventory value (incl. purchase GST)."""
         self.ensure_one()
-        total = 0.0
-        if self.policy_type == 'individual' and (self.warehouse_id or self.additional_warehouse_id):
-            locations = (self.warehouse_id | self.additional_warehouse_id).sudo()
-        elif self.policy_type == 'floater' and self.floater_location_ids:
-            locations = self.floater_location_ids.sudo()
-        else:
-            locations = self.env['stock.warehouse'].sudo().search(
-                [('company_id', '=', self.company_id.id)])
-        for wh in locations:
-            if not wh.lot_stock_id:
-                continue
-            quants = self.env['stock.quant'].sudo().search(
-                [('location_id', 'child_of', wh.lot_stock_id.id)])
-            total += sum(q.quantity * q.product_id.standard_price for q in quants)
-        return total
+        return self._get_fb_inventory_value()
 
     def action_view_declarations(self):
         self.ensure_one()
@@ -1372,21 +1432,30 @@ class InsurancePolicy(models.Model):
             if rec.premium <= 0:
                 raise UserError("Premium must be greater than zero.")
 
-    @api.constrains('company_id', 'additional_company_ids', 'additional_warehouse_id')
+    @api.constrains('company_id', 'additional_company_ids', 'warehouse_id',
+                    'floater_location_ids', 'policy_type')
     def _check_additional_company_and_warehouse(self):
         for rec in self:
             if rec.company_id and rec.company_id in rec.additional_company_ids:
                 raise ValidationError(
                     _("Main Company cannot also be selected under Additional Company.")
                 )
-            if rec.additional_warehouse_id:
-                if not rec.additional_company_ids:
+            if rec.policy_type == 'individual' and rec.warehouse_id and rec.company_id:
+                if rec.warehouse_id.company_id != rec.company_id:
                     raise ValidationError(
-                        _("Please select at least one Additional Company before selecting "
-                          "Warehouse of additional company.")
+                        _("Warehouse '%(wh)s' must belong to company '%(comp)s'.") % {
+                            'wh': rec.warehouse_id.name,
+                            'comp': rec.company_id.name,
+                        }
                     )
-                if rec.additional_warehouse_id.company_id not in rec.additional_company_ids:
+            if rec.policy_type == 'floater' and rec.floater_location_ids:
+                allowed_companies = rec.company_id | rec.additional_company_ids
+                invalid_whs = rec.floater_location_ids.filtered(
+                    lambda wh: wh.company_id not in allowed_companies
+                )
+                if invalid_whs:
                     raise ValidationError(
-                        _("Warehouse of additional company '%(wh)s' must belong to one of the "
-                          "selected Additional Companies.") % {'wh': rec.additional_warehouse_id.name}
+                        _("Floater warehouses (%(whs)s) must belong to the Company or Additional Companies.") % {
+                            'whs': ', '.join(invalid_whs.mapped('name')),
+                        }
                     )
