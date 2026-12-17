@@ -331,7 +331,29 @@
                     </tr>
 
                     <!-- CURRENCY CONVERSION ROW -->
-                    <t t-if="invoice_currency and company_currency and invoice_currency != company_currency">
+                    <t t-set="show_aed_conversion" t-value="doc.should_show_aed_conversion()"/>
+                    <t t-set="aed_info" t-value="doc.get_aed_conversion_info() if show_aed_conversion else {}"/>
+                    <t t-set="curr_sym" t-value="invoice_currency.symbol or invoice_currency.name"/>
+
+                    <t t-if="show_aed_conversion">
+                    <tr>
+                        <td style="border:1px solid #000; padding:4px; text-align:right;" colspan="8">
+                            <strong>
+                                Total Invoice Amount in AED
+                                &amp;nbsp;
+                                <t t-esc="curr_sym"/>
+                                <t t-esc="doc.format_number(total_amount, digits=2)"/>
+                                &amp;nbsp;@&amp;nbsp;
+                                <t t-esc="aed_info['rate_formatted']"/>
+                                AED/<t t-esc="curr_sym"/>
+                                &amp;nbsp;=&amp;nbsp;
+                                <t t-esc="doc.format_number(aed_info['aed_amount'], digits=2)"/>
+                                AED
+                            </strong>
+                        </td>
+                    </tr>
+                    </t>
+                    <t t-elif="invoice_currency and company_currency and invoice_currency != company_currency">
                     <tr>
                         <td style="border:1px solid #000; padding:4px; text-align:right;" colspan="8">
                             <strong>
@@ -346,7 +368,12 @@
                         <td style="border:1px solid #000; padding:6px;" colspan="8">
                             Amount Chargeable (in words)<br/>
                             <strong>
-                                <t t-set="invoice_amount_words" t-value="doc.get_amount_in_words_currency(total_amount, invoice_currency)"/>
+                                <t t-if="show_aed_conversion">
+                                    <t t-set="invoice_amount_words" t-value="aed_info['aed_amount_words']"/>
+                                </t>
+                                <t t-else="">
+                                    <t t-set="invoice_amount_words" t-value="doc.get_amount_in_words_currency(total_amount, invoice_currency)"/>
+                                </t>
                                 <t t-esc="invoice_amount_words or ''"/>
                             </strong>
                         </td>

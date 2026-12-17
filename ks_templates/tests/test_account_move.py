@@ -570,3 +570,26 @@ class TestAccountMove(KsTemplatesCommon):
         self.invoice.invoice_line_ids[0].sale_line_ids = self.sale_order.order_line[0]
         self.assertEqual(self.invoice.get_all_buyer_order_references(), 'AELPO/26/0031')
 
+    def test_should_show_aed_conversion_respects_company_currency(self):
+        """Indian company (INR) invoicing Dubai customer in USD must NOT show AED conversion."""
+        country_ae = self.env.ref('base.ae', raise_if_not_found=False) or self.env['res.country'].search([('code', '=', 'AE')], limit=1)
+        usd_currency = self.env.ref('base.USD', raise_if_not_found=False) or self.env['res.currency'].search([('name', '=', 'USD')], limit=1)
+
+        dubai_partner = self.env['res.partner'].create({
+            'name': 'Ayaan Impex LLC-',
+            'country_id': country_ae.id if country_ae else False,
+            'city': 'Dubai',
+        })
+        self.company.currency_id = self.currency_inr
+        self.invoice.partner_id = dubai_partner
+        if usd_currency:
+            self.invoice.currency_id = usd_currency
+        self.assertFalse(self.invoice.should_show_aed_conversion())
+
+        # Dubai company (AED currency) invoicing Dubai customer in USD SHOULD show AED conversion
+        self.company.currency_id = self.currency_aed
+        self.assertTrue(self.invoice.should_show_aed_conversion())
+
+        # When invoice currency is already AED, conversion row is not needed
+        self.invoice.currency_id = self.currency_aed
+        self.assertFalse(self.invoice.should_show_aed_conversion())
