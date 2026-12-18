@@ -23,6 +23,7 @@
                 <t t-set="delivery_partner" t-value="doc.partner_shipping_id or doc.partner_id"/>
                 <t t-set="total_qty" t-value="doc.get_printable_total_qty()"/>
                 <t t-set="total_amount" t-value="doc.amount_total"/>
+                <t t-set="round_off" t-value="doc.ks_round_off or 0.0"/>
                 <t t-set="invoice_currency" t-value="doc.currency_id"/>
                 <t t-set="inr_rate" t-value="doc.get_invoice_inr_rate()"/>
                 <t t-set="inr_total" t-value="total_amount * inr_rate"/>
@@ -261,6 +262,22 @@
                             <td style="border:1px solid #000; padding:4px; text-align:center;" t-esc="line.product_uom_id.name or 'pcs'"/>
                             <td style="border:1px solid #000; padding:4px; text-align:right;">
                                 INR <t t-esc="doc.format_number(line.price_subtotal * inr_rate, digits=2)"/>
+                            </td>
+                        </tr>
+                    </t>
+
+                    <!-- ROUND OFF ROW -->
+                    <t t-if="round_off != 0">
+                        <tr>
+                            <td style="border:1px solid #000; padding:4px; text-align:center;"></td>
+                            <td style="border:1px solid #000; padding:4px;">Round Off</td>
+                            <td t-if="not is_dubai_hk" style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td t-if="not is_dubai_hk" style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px; text-align:right;">
+                                <t t-if="round_off &gt; 0">(-)</t>INR <t t-esc="doc.format_number(abs(round_off) * inr_rate, digits=2)"/>
                             </td>
                         </tr>
                     </t>

@@ -127,6 +127,13 @@ class PurchaseOrder(models.Model):
 
 
 
+    def _prepare_invoice(self):
+        """Pass round off option from purchase order to vendor bill when rounding was applied."""
+        invoice_vals = super()._prepare_invoice()
+        if self.ks_round_off:
+            invoice_vals['ks_apply_round_off'] = True
+        return invoice_vals
+
     @api.depends('order_line.price_subtotal', 'order_line.price_tax')
     def _compute_ks_round_off(self):
         for order in self:
