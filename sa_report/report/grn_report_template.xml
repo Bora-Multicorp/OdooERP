@@ -30,25 +30,12 @@
                                 <t t-if="company_detail.l10n_in_pan"><br/>PAN : <t t-esc="company_detail.l10n_in_pan"/></t>
 
                                 <div style="border-top:1px solid #000; margin-top:5px; padding-top:4px;"></div>
-                                <t t-set="consignee" t-value="(o.picking_type_id.sudo().warehouse_id.sudo().partner_id or o.dest_address_id).sudo()"/>
+                                <t t-set="consignee_warehouse" t-value="o.picking_type_id.sudo().warehouse_id.sudo()"/>
+                                <t t-set="consignee_company" t-value="(consignee_warehouse.company_id or o.company_id).sudo()"/>
                                 <strong>Consignee (Ship to)</strong><br/>
-                                <strong t-esc=" consignee.name or o.company_id.name or ''"/><br/>
-                                <t t-if="consignee and consignee.street" t-esc="consignee.street"/>
-                                <br t-if="consignee and consignee.street"/>
-                                <t t-if="consignee and consignee.street2" t-esc="consignee.street2"/>
-                                <br t-if="consignee and consignee.street2"/>
-                                <t t-if="consignee and consignee.city" t-esc="consignee.city"/>
-                                <t t-if=" consignee and consignee.city and consignee.state_id">,</t>
-                                <t t-if="consignee and consignee.state_id" t-esc="consignee.state_id.name or ''"/>
-                                <t t-if="consignee and consignee.zip" t-esc="consignee.zip"/><br/>
-                                <!-- GSTIN -->
-                                <t t-if="consignee and consignee.vat">GSTIN/UIN : <t t-esc="consignee.vat"/><br/></t>
-                                <!-- STATE -->
-                                <t t-if="consignee and consignee.state_id">
-                                    State Name : <t t-esc="consignee.state_id.name or ''"/>
-                                    <t t-if="consignee.state_id.code">
-                                        , Code : <t t-esc="consignee.state_id.code"/>
-                                    </t>
+                                <strong t-if="consignee_company and consignee_company.name" t-esc="consignee_company.name"/>
+                                <t t-if="consignee_warehouse and consignee_warehouse.name">
+                                    <br t-if="consignee_company and consignee_company.name"/><t t-esc="consignee_warehouse.name"/>
                                 </t>
                                 <div style="border-top:1px solid #000; margin-top:5px; padding-top:4px;"></div>
                                     Supplier (Bill from)
