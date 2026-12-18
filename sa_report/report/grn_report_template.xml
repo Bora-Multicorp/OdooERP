@@ -32,8 +32,20 @@
                                 <div style="border-top:1px solid #000; margin-top:5px; padding-top:4px;"></div>
                                 <t t-set="consignee_warehouse" t-value="o.picking_type_id.sudo().warehouse_id.sudo()"/>
                                 <t t-set="consignee" t-value="(consignee_warehouse.partner_id or o.dest_address_id).sudo()"/>
+                                <t t-set="consignee_name" t-value="consignee_warehouse.name or consignee.name or o.company_id.name or ''"/>
+                                <t t-set="consignee_comp_name" t-value="(consignee_warehouse.company_id or o.company_id).sudo().name or ''"/>
+                                <t t-set="consignee_parent_comp_name" t-value="(consignee_warehouse.company_id.parent_id or o.company_id.parent_id).sudo().name or ''"/>
+                                <t t-if="consignee_comp_name and consignee_name.endswith(' - ' + consignee_comp_name)">
+                                    <t t-set="consignee_name" t-value="consignee_name[:-len(' - ' + consignee_comp_name)].strip()"/>
+                                </t>
+                                <t t-elif="o.company_id.sudo().name and consignee_name.endswith(' - ' + o.company_id.sudo().name)">
+                                    <t t-set="consignee_name" t-value="consignee_name[:-len(' - ' + o.company_id.sudo().name)].strip()"/>
+                                </t>
+                                <t t-elif="consignee_parent_comp_name and consignee_name.endswith(' - ' + consignee_parent_comp_name)">
+                                    <t t-set="consignee_name" t-value="consignee_name[:-len(' - ' + consignee_parent_comp_name)].strip()"/>
+                                </t>
                                 <strong>Consignee (Ship to)</strong><br/>
-                                <strong t-esc="consignee_warehouse.name or consignee.name or o.company_id.name or ''"/><br/>
+                                <strong t-esc="consignee_name"/><br/>
                                 <t t-if="consignee and consignee.street" t-esc="consignee.street"/>
                                 <br t-if="consignee and consignee.street"/>
                                 <t t-if="consignee and consignee.street2" t-esc="consignee.street2"/>
