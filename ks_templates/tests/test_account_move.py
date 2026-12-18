@@ -2,6 +2,7 @@
 """Test cases for account.move model extensions in ks_templates"""
 
 from datetime import date
+from odoo.exceptions import UserError
 from .common import KsTemplatesCommon
 
 
@@ -497,6 +498,101 @@ class TestAccountMove(KsTemplatesCommon):
         # When invoice currency is already AED, conversion row is not needed
         self.invoice.currency_id = self.currency_aed
         self.assertFalse(self.invoice.should_show_aed_conversion())
+
+    def test_customer_invoice_round_off_toggle_and_posting(self):
+        """Test Round Off option on customer invoice (out_invoice): rounding down, rounding up, toggle off, and posting."""
+        # Default is unchecked
+        self.assertFalse(self.invoice.ks_apply_round_off)
+        self.assertEqual(self.invoice.ks_round_off, 0.0)
+
+        # Set line to 100.40 (no tax) -> rounds down to 100.00 (round_off = +0.40)
+        line = self.invoice.invoice_line_ids[0]
+        line.quantity = 1.0
+        line.price_unit = 100.40
+        line.tax_ids = [(5, 0, 0)]
+
+        self.invoice.ks_apply_round_off = True
+        self.assertAlmostEqual(self.invoice.ks_round_off, 0.40, places=2)
+        self.assertAlmostEqual(self.invoice.amount_total, 100.00, places=2)
+        self.assertAlmostEqual(self.invoice.get_printable_amount_untaxed(), 100.40, places=2)
+        self.assertAlmostEqual(self.invoice.get_printable_amount_total(), 100.00, places=2)
+        self.assertAlmostEqual(self.invoice.tax_totals['cash_rounding_base_amount_currency'], -0.40, places=2)
+        self.assertAlmostEqual(self.invoice.tax_totals['total_amount_currency'], 100.00, places=2)
+
+        rounding_lines = self.invoice.line_ids.filtered(lambda l: l.display_type == 'rounding')
+        self.assertEqual(len(rounding_lines), 1)
+        self.assertAlmostEqual(sum(self.invoice.line_ids.mapped('balance')), 0.0, places=2)
+
+        # Update line to 100.70 -> rounds up to 101.00 (round_off = -0.30)
+        line.price_unit = 100.70
+        self.assertAlmostEqual(self.invoice.ks_round_off, -0.30, places=2)
+        self.assertAlmostEqual(self.invoice.amount_total, 101.00, places=2)
+        self.assertAlmostEqual(self.invoice.tax_totals['cash_rounding_base_amount_currency'], 0.30, places=2)
+        self.assertAlmostEqual(self.invoice.tax_totals['total_amount_currency'], 101.00, places=2)
+
+        # Toggle off -> removes rounding line and restores 100.70
+        self.invoice.ks_apply_round_off = False
+        self.assertEqual(self.invoice.ks_round_off, 0.0)
+        self.assertAlmostEqual(self.invoice.amount_total, 100.70, places=2)
+        self.assertNotIn('cash_rounding_base_amount_currency', self.invoice.tax_totals)
+        self.assertFalse(self.invoice.line_ids.filtered(lambda l: l.display_type == 'rounding'))
+
+        # Toggle back on and post
+        self.invoice.ks_apply_round_off = True
+        self.invoice.action_post()
+        self.assertEqual(self.invoice.state, 'posted')
+        self.assertAlmostEqual(self.invoice.amount_total, 101.00, places=2)
+        self.assertAlmostEqual(self.invoice.amount_residual, 101.00, places=2)
+
+        with self.assertRaises(UserError):
+            self.invoice.ks_apply_round_off = False
+
+    def test_vendor_bill_round_off_toggle_and_posting(self):
+        """Test Round Off option on vendor bill (in_invoice): rounding down, rounding up, toggle off, and posting."""
+        bill = self.env['account.move'].with_company(self.company).create({
+            'move_type': 'in_invoice',
+            'partner_id': self.supplier.id,
+            'company_id': self.company.id,
+            'invoice_date': date.today(),
+            'ks_apply_round_off': True,
+            'invoice_line_ids': [(0, 0, {
+                'product_id': self.product.id,
+                'quantity': 1.0,
+                'price_unit': 250.40,
+            })],
+        })
+        self.assertAlmostEqual(bill.ks_round_off, 0.40, places=2)
+        self.assertAlmostEqual(bill.amount_total, 250.00, places=2)
+        self.assertAlmostEqual(bill.tax_totals['cash_rounding_base_amount_currency'], -0.40, places=2)
+        self.assertAlmostEqual(bill.tax_totals['total_amount_currency'], 250.00, places=2)
+        self.assertEqual(len(bill.line_ids.filtered(lambda l: l.display_type == 'rounding')), 1)
+        self.assertAlmostEqual(sum(bill.line_ids.mapped('balance')), 0.0, places=2)
+
+        # Round up case: 250.75 -> 251.00 (round_off = -0.25)
+        bill.invoice_line_ids[0].price_unit = 250.75
+        self.assertAlmostEqual(bill.ks_round_off, -0.25, places=2)
+        self.assertAlmostEqual(bill.amount_total, 251.00, places=2)
+        self.assertAlmostEqual(bill.tax_totals['cash_rounding_base_amount_currency'], 0.25, places=2)
+
+        bill.action_post()
+        self.assertEqual(bill.state, 'posted')
+        self.assertAlmostEqual(bill.amount_total, 251.00, places=2)
+        self.assertAlmostEqual(bill.amount_residual, 251.00, places=2)
+
+    def test_prepare_invoice_propagates_round_off_from_so_and_po(self):
+        """Test _prepare_invoice copies round off option from SO and PO to invoice/bill."""
+        self.sale_order.ks_apply_round_off = True
+        so_inv_vals = self.sale_order._prepare_invoice()
+        self.assertTrue(so_inv_vals.get('ks_apply_round_off'))
+
+        self.sale_order.ks_apply_round_off = False
+        so_inv_vals_off = self.sale_order._prepare_invoice()
+        self.assertFalse(so_inv_vals_off.get('ks_apply_round_off'))
+
+        self.purchase_order.order_line[0].price_unit = 80.35
+        self.assertNotEqual(self.purchase_order.ks_round_off, 0.0)
+        po_bill_vals = self.purchase_order._prepare_invoice()
+        self.assertTrue(po_bill_vals.get('ks_apply_round_off'))
 
 
 

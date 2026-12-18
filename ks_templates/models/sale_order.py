@@ -207,12 +207,14 @@ class SaleOrder(models.Model):
         return res
 
     def _prepare_invoice(self):
-        """Pass additional terms of delivery and type of sale from sale order to invoice."""
+        """Pass additional terms of delivery, type of sale, and round off option from sale order to invoice."""
         invoice_vals = super()._prepare_invoice()
         if self.ks_additional_terms_of_delivery:
             invoice_vals['ks_additional_terms_of_delivery'] = self.ks_additional_terms_of_delivery
         if self.type_of_sale:
             invoice_vals['type_of_sale'] = self.type_of_sale
+        if self.ks_apply_round_off:
+            invoice_vals['ks_apply_round_off'] = True
         return invoice_vals
 
     @api.depends('order_line.price_subtotal', 'order_line.price_tax', 'ks_apply_round_off')

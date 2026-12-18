@@ -40,9 +40,10 @@
                 <t t-set="purchase_order" t-value="doc.get_purchase_order_info()"/>
                 <t t-set="delivery_partner" t-value="doc.partner_shipping_id or doc.partner_id"/>
                 <t t-set="total_qty" t-value="doc.get_printable_total_qty()"/>
-                <t t-set="total_untaxed" t-value="doc.amount_untaxed"/>
+                <t t-set="total_untaxed" t-value="doc.get_printable_amount_untaxed()"/>
                 <t t-set="total_tax" t-value="doc.amount_tax"/>
                 <t t-set="total_amount" t-value="doc.amount_total"/>
+                <t t-set="round_off" t-value="doc.ks_round_off or 0.0"/>
                 <t t-set="igst_details" t-value="doc.get_igst_tax_details()"/>
                 <t t-set="igst_rate" t-value="igst_details['rate']"/>
                 <t t-set="igst_amount" t-value="igst_details['amount']"/>
@@ -335,6 +336,22 @@
                             INR <t t-esc="doc.format_number(total_untaxed * inr_rate * igst_rate / 100.0, digits=2)"/>
                         </td>
                     </tr>
+
+                    <!-- ROUND OFF ROW -->
+                    <t t-if="round_off != 0">
+                        <tr>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;">Round Off</td>
+                            <td t-if="not is_dubai_hk" style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td t-if="not is_dubai_hk" style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px; text-align:right;">
+                                <t t-if="round_off &gt; 0">(-)</t><t t-esc="doc.currency_id.symbol or '$'"/> <t t-esc="doc.format_number(abs(round_off), digits=2)"/>
+                            </td>
+                        </tr>
+                    </t>
 
                     <!-- TOTAL ROW -->
                     <tr>
