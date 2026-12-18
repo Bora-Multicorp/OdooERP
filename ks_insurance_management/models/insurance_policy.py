@@ -3,6 +3,8 @@
 import logging
 from datetime import timedelta
 
+from markupsafe import Markup
+
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError
 
@@ -1205,6 +1207,166 @@ class InsurancePolicy(models.Model):
             message_type='comment',
             subtype_xmlid='mail.mt_comment',
         )
+
+    # ── GRN Threshold Check Helpers (50% of Tolerance Limit) ─────────────────────────────
+
+    def _get_grn_covered_warehouses(self):
+        """Return the warehouses covered by this Fire & Burglary policy."""
+        self.ensure_one()
+        if self.policy_type == 'individual':
+            warehouses = self.warehouse_id.sudo()
+            if hasattr(self, 'additional_warehouse_id') and self.additional_warehouse_id:
+                warehouses |= self.additional_warehouse_id.sudo()
+            return warehouses
+        if self.policy_type == 'floater' and self.floater_location_ids:
+            return self.floater_location_ids.sudo()
+        return self.env['stock.warehouse'].sudo().search(
+            [('company_id', '=', self.company_id.id)]
+        )
+
+    @api.model
+    def _get_grn_quant_base_value(self, quant, wh_company):
+        """Return tax-excluded stock valuation amount for a quant in wh_company."""
+        if 'value' in quant._fields and quant.company_id:
+            return quant.value
+        product = quant.product_id.with_company(wh_company)
+        if 'avg_cost' in product._fields:
+            if product.lot_valuated and quant.lot_id:
+                unit_cost = quant.lot_id.with_company(wh_company).avg_cost
+            else:
+                unit_cost = product.avg_cost
+            return quant.quantity * unit_cost
+        return quant.quantity * product.standard_price
+
+    def _apply_grn_purchase_gst(self, product, base_value, company, currency):
+        """Apply product purchase GST (supplier_taxes_id) onto tax-excluded stock value."""
+        if base_value <= 0:
+            return 0.0
+        all_taxes = product.sudo().supplier_taxes_id
+        taxes = all_taxes._filter_taxes_by_company(company)
+        if not taxes and self.company_id and self.company_id != company:
+            taxes = all_taxes._filter_taxes_by_company(self.company_id)
+        if not taxes:
+            return currency.round(base_value) if currency else base_value
+        res = taxes.sudo().with_context(force_price_include=False).compute_all(
+            base_value,
+            currency=currency,
+            quantity=1.0,
+            product=product.sudo().with_company(company),
+            handle_price_include=False,
+        )
+        return res['total_included']
+
+    def _get_grn_warehouse_stock_value(self):
+        """Return total warehouse stock value (incl. purchase GST) in policy currency."""
+        self.ensure_one()
+        warehouses = self._get_grn_covered_warehouses()
+        seen_quant_ids = set()
+        total_inventory = 0.0
+        today = fields.Date.context_today(self)
+
+        for wh in warehouses:
+            if not wh.lot_stock_id:
+                continue
+            wh_company = wh.company_id or self.company_id
+            wh_currency = wh_company.currency_id or self.currency_id
+            quants = self.env['stock.quant'].sudo().search([
+                ('location_id', 'child_of', wh.lot_stock_id.id),
+                ('quantity', '!=', 0),
+            ])
+            product_totals = {}
+            for q in quants:
+                if q.id in seen_quant_ids:
+                    continue
+                seen_quant_ids.add(q.id)
+                q_val = self._get_grn_quant_base_value(q, wh_company)
+                product_totals[q.product_id] = product_totals.get(q.product_id, 0.0) + q_val
+
+            wh_total = 0.0
+            for product, base_value in product_totals.items():
+                if base_value <= 0:
+                    continue
+                wh_total += self._apply_grn_purchase_gst(product, base_value, wh_company, wh_currency)
+
+            if self.currency_id and wh_currency and wh_currency != self.currency_id:
+                wh_total = wh_currency._convert(wh_total, self.currency_id, self.company_id, today)
+            total_inventory += wh_total
+
+        return total_inventory
+
+    def _get_grn_threshold_limit(self):
+        """Return GRN warning threshold = 50% of tolerance limit (Sum Insured × Tolerance %)."""
+        self.ensure_one()
+        if not self.initial_sum_insured or not self.tolerance_percent:
+            return 0.0
+        tolerance_limit = self.initial_sum_insured * (self.tolerance_percent / 100.0)
+        return tolerance_limit * 0.5
+
+    def _send_grn_threshold_alert(self, picking, stock_value, threshold_amount):
+        """Notify all followers of this insurance policy when GRN stock exceeds 50% of tolerance limit."""
+        self.ensure_one()
+        follower_partners = self.sudo().message_follower_ids.mapped('partner_id')
+        partner_ids = follower_partners.ids
+        currency_symbol = self.currency_id.symbol or '\u20b9'
+        warehouse = picking.picking_type_id.warehouse_id
+        tolerance_limit = (self.initial_sum_insured or 0.0) * (self.tolerance_percent or 0.0) / 100.0
+
+        body = Markup(
+            "<b>&#9888;&#65039; GRN Warehouse Stock Threshold Alert</b><br/>"
+            "GRN Receipt <b>%(grn)s</b> at warehouse <b>%(warehouse)s</b> caused the "
+            "insured warehouse stock value to exceed the 50%% tolerance threshold for policy "
+            "<b>%(policy)s</b> (%(policy_type)s).<br/><br/>"
+            "<b>Warehouse Stock Value (Incl. GST):</b> %(sym)s%(stock_val)s<br/>"
+            "<b>Threshold (50%% of Tolerance Limit):</b> %(sym)s%(threshold)s<br/>"
+            "<b>Tolerance Limit (%(tol_pct).1f%% of Sum Insured):</b> %(sym)s%(tol_limit)s<br/>"
+            "<b>Sum Insured:</b> %(sym)s%(sum_insured)s"
+        ) % {
+            'grn': picking.name or '',
+            'warehouse': warehouse.display_name if warehouse else '',
+            'policy': self.policy_number or '',
+            'policy_type': self.insurance_type_id.name or '',
+            'sym': currency_symbol,
+            'stock_val': f"{stock_value:,.2f}",
+            'threshold': f"{threshold_amount:,.2f}",
+            'tol_pct': self.tolerance_percent or 0.0,
+            'tol_limit': f"{tolerance_limit:,.2f}",
+            'sum_insured': f"{self.initial_sum_insured:,.2f}",
+        }
+
+        self.sudo().message_post(
+            body=body,
+            subject=_("GRN Insurance Threshold Alert \u2014 %s") % (self.policy_number or ''),
+            partner_ids=partner_ids,
+            message_type='comment',
+            subtype_xmlid='mail.mt_comment',
+        )
+
+        internal_partners = follower_partners.filtered(
+            lambda p: any(not u.share for u in p.user_ids)
+        )
+        for partner in internal_partners:
+            try:
+                self.env['bus.bus'].sudo()._sendone(
+                    partner,
+                    'simple_notification',
+                    {
+                        'type': 'warning',
+                        'title': _("GRN Stock Threshold Exceeded: %s") % (self.policy_number or ''),
+                        'message': _(
+                            "GRN %(grn)s at %(wh)s pushed warehouse stock value to %(sym)s%(val)s "
+                            "(threshold: %(sym)s%(thr)s)."
+                        ) % {
+                            'grn': picking.name or '',
+                            'wh': warehouse.name if warehouse else '',
+                            'sym': currency_symbol,
+                            'val': f"{stock_value:,.2f}",
+                            'thr': f"{threshold_amount:,.2f}",
+                        },
+                        'sticky': True,
+                    },
+                )
+            except Exception:
+                pass
 
     def action_renew_policy(self):
         """Open the renewal wizard to renew this policy in-place."""

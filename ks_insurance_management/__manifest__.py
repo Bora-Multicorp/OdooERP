@@ -39,6 +39,7 @@
         'views/insurance_declaration_views.xml',
         'views/insurance_policy_payment_views.xml',
         'views/insurance_property_views.xml',
+        'views/insurance_grn_threshold_wizard_views.xml',
         'views/insurance_menu.xml',
         'report/report_templates.xml',
         # 'data/test_demo_data.xml',      # TESTING ONLY — remove this line and delete the file when done
