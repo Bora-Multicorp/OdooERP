@@ -8,3 +8,4 @@ from . import insurance_payment_request_wizard
 from . import insurance_policy_renew_wizard
 from . import insurance_update_policy_number_wizard
 from . import insurance_topup_wizard
+from . import insurance_grn_threshold_wizard

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+  <record id="insurance_grn_threshold_wizard_form" model="ir.ui.view">
+    <field name="name">insurance.grn.threshold.wizard.form</field>
+    <field name="model">insurance.grn.threshold.wizard</field>
+    <field name="arch" type="xml">
+      <form string="Insurance Stock Threshold Warning">
+        <sheet>
+          <field name="picking_ids" invisible="1"/>
+          <div class="alert alert-warning mb-3" role="alert">
+            <strong>Warning: Warehouse Stock Exceeds Insurance Threshold</strong>
+            <p class="mb-0 mt-1">
+              Validating this GRN will cause the warehouse stock value to exceed the
+              configured threshold (50% of the policy tolerance limit).
+              Policy followers will be notified if you proceed.
+            </p>
+          </div>
+          <field name="warning_message" readonly="1" nolabel="1"/>
+        </sheet>
+        <footer>
+          <button name="action_confirm" string="OK" type="object" class="btn-primary"/>
+          <button string="Cancel" class="btn-secondary" special="cancel"/>
+        </footer>
+      </form>
+    </field>
+  </record>
+</odoo>
