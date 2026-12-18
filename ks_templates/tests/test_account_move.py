@@ -525,7 +525,8 @@ class TestAccountMove(KsTemplatesCommon):
         self.assertTrue(po_bill_vals.get('ks_apply_round_off'))
 
     def test_get_export_line_description_and_without_description(self):
-        """Test export invoice line description places [code] after name and before description,
+        """Test export invoice line description prints [part_code] after name and before
+        description only when part_code is available (no fallback to default_code),
         and omits description lines when include_description=False.
         """
         line = self.invoice.invoice_line_ids[0]
@@ -537,29 +538,42 @@ class TestAccountMove(KsTemplatesCommon):
 
         line.name = '[Z1N2000A336] Apple macbook pro max m5(silver,36/2tb, loose , fresh)\nmade in india description'
 
-        with_desc = self.invoice.get_export_line_description(line, include_description=True)
+        # Without part_code, do not print default_code
+        with_desc_no_part = self.invoice.get_export_line_description(line, include_description=True)
         self.assertEqual(
-            with_desc,
-            'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[Z1N2000A336]\nmade in india description',
+            with_desc_no_part,
+            'Apple macbook pro max m5(silver,36/2tb, loose , fresh)\nmade in india description',
         )
 
-        without_desc = self.invoice.get_export_line_description(line, include_description=False)
+        without_desc_no_part = self.invoice.get_export_line_description(line, include_description=False)
         self.assertEqual(
-            without_desc,
-            'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[Z1N2000A336]',
+            without_desc_no_part,
+            'Apple macbook pro max m5(silver,36/2tb, loose , fresh)',
         )
 
-        # Part code takes priority over default_code
+        # Template part_code fallback when variant part_code is absent
+        if hasattr(line.product_id.product_tmpl_id, 'part_code'):
+            line.product_id.product_tmpl_id.part_code = 'TMPL-PART'
+            self.assertEqual(
+                self.invoice.get_export_line_description(line, include_description=True),
+                'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[TMPL-PART]\nmade in india description',
+            )
+            self.assertEqual(
+                self.invoice.get_export_line_description(line, include_description=False),
+                'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[TMPL-PART]',
+            )
+
+        # Variant part_code takes priority over template part_code and default_code
         if hasattr(line.product_id, 'part_code'):
             line.product_id.part_code = 'PART-999'
-        elif hasattr(line.product_id.product_tmpl_id, 'part_code'):
-            line.product_id.product_tmpl_id.part_code = 'PART-999'
-
-        with_part = self.invoice.get_export_line_description(line, include_description=True)
-        self.assertEqual(
-            with_part,
-            'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[PART-999]\nmade in india description',
-        )
+            self.assertEqual(
+                self.invoice.get_export_line_description(line, include_description=True),
+                'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[PART-999]\nmade in india description',
+            )
+            self.assertEqual(
+                self.invoice.get_export_line_description(line, include_description=False),
+                'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[PART-999]',
+            )
 
     def test_get_all_buyer_order_references(self):
         """Test buyer order reference prefers linked SO client_order_ref and falls back to invoice ref."""

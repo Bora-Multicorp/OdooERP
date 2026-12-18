@@ -779,11 +779,12 @@ class AccountMove(models.Model):
             return f"{code_prefix} {name}"
 
     def get_export_line_description(self, line, include_description=True):
-        """Return export invoice line text with [part_code or default_code] placed
-        immediately after the product name (first line) and before any product description.
+        """Return export invoice line text with [part_code] placed immediately after the
+        product name (first line) and before any product description when part_code is
+        available on the variant or template; otherwise omit any internal/bracket code.
 
         When include_description is False (Export Invoice Without GST), only the
-        product name with its trailing [code] is returned without subsequent description lines.
+        product name (with trailing [part_code] if available) is returned.
         """
         line = line.sudo()
         raw_name = (line.name or '').strip()
@@ -796,17 +797,12 @@ class AccountMove(models.Model):
 
         tmpl = product.product_tmpl_id.sudo() if (hasattr(product, 'product_tmpl_id') and product.product_tmpl_id) else False
 
-        # 1. Check variant's part_code, then fallback to template's part_code
+        # Only use part_code (variant, then template); do not fall back to default_code.
         part_code = (getattr(product, 'part_code', False) or '').strip()
         if not part_code and tmpl:
             part_code = (getattr(tmpl, 'part_code', False) or '').strip()
 
-        # 2. Check variant's default_code, then fallback to template's default_code
-        default_code = (getattr(product, 'default_code', False) or '').strip()
-        if not default_code and tmpl:
-            default_code = (getattr(tmpl, 'default_code', False) or '').strip()
-
-        code = part_code or default_code
+        code = part_code
         if code.startswith('[') and code.endswith(']'):
             code = code[1:-1].strip()
 
@@ -817,14 +813,11 @@ class AccountMove(models.Model):
         else:
             parts = raw_name.split('\n', 1)
             first_line = parts[0].strip()
-            rest = parts[1].strip() if len(parts) > 1 else ''
+            rest = '\n'.join(l.strip() for l in parts[1].splitlines() if l.strip()) if len(parts) > 1 else ''
 
         match = re.match(r'^\s*\[(.*?)\][ \t]*(.*)', first_line)
         if match:
-            leading_code = match.group(1).strip()
             first_line = match.group(2).strip()
-            if not code:
-                code = leading_code
 
         if code:
             code_suffix = f"[{code}]"
