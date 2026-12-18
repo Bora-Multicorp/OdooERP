@@ -1169,6 +1169,8 @@ class CustomContact(models.Model):
         for vals in vals_list:
             if vals.get('is_vendor') and vals.get('vendor_type') in ('exceptional', 'operational'):
                 vals['is_kyc'] = True
+            if vals.get('is_customer') and not vals.get('customer_rank'):
+                vals['customer_rank'] = 1
         return super().create(vals_list)
 
     def write(self, vals):
@@ -1193,7 +1195,7 @@ class CustomContact(models.Model):
         for record in self:
             # If marked as Customer → directly set customer_rank (no approval needed)
             if vals.get('is_customer') or record.is_customer:
-                if record.customer_rank != 1:
+                if record.customer_rank < 1:
                     super(CustomContact, record.sudo()).write({'customer_rank': 1})
 
             # If marked as Vendor → require approval (or set when approval_status becomes approved)
