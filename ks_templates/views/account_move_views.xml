@@ -16,6 +16,17 @@
                     <field name="ks_is_customer_indian" invisible="1"/>
                     <field name="ks_export_invoice_pdf_report" invisible="1"/>
                     <field name="ks_available_bank_ids" invisible="1"/>
+                    <field name="ks_round_off" invisible="1"/>
+                </xpath>
+
+                <!-- Round Off toggle: single-line label + switch, right-aligned like the totals below it -->
+                <xpath expr="//group[hasclass('oe_subtotal_footer')]/field[@name='tax_totals']" position="before">
+                    <div class="d-flex align-items-center oe_subtotal_footer_separator w-100" colspan="2"
+                         invisible="move_type not in ('out_invoice', 'out_refund', 'in_invoice', 'in_refund', 'out_receipt', 'in_receipt')">
+                        <label for="ks_apply_round_off" string="Round Off" class="me-2 mb-0"/>
+                        <field name="ks_apply_round_off" widget="boolean_toggle" nolabel="1"
+                               class="mb-0 ms-auto" readonly="state != 'draft'"/>
+                    </div>
                 </xpath>
 
                 <!-- Add custom fields to Other Information tab -->

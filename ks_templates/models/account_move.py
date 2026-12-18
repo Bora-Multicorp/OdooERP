@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 import re
-from odoo import api, models, fields
-from odoo.tools import formatLang
+from odoo import api, Command, fields, models, _
+from odoo.exceptions import UserError
+from odoo.tools import float_compare, formatLang
 from .bank_helpers import (
     extract_bank_info_dict,
     get_available_partner_banks,
@@ -54,6 +55,27 @@ class AccountMove(models.Model):
         compute='_compute_ks_commercial_invoice_visibility',
         store=True
     )
+    ks_apply_round_off = fields.Boolean(
+        string='Round Off',
+        default=False,
+        help='If checked, the invoice/bill total is automatically rounded to the nearest integer. '
+             'If unchecked, the total is kept as-is.',
+    )
+    ks_round_off = fields.Float(
+        string='Round Off Amount',
+        digits=(16, 2),
+        compute='_compute_ks_round_off',
+        store=True,
+        help='Auto-calculated to round the total to the nearest integer when Round Off is checked.',
+    )
+
+    def write(self, vals):
+        if 'ks_apply_round_off' in vals and not self._context.get('skip_readonly_check'):
+            for move in self:
+                move_state = vals.get('state', move.state)
+                if move_state == 'posted' and vals['ks_apply_round_off'] != move.ks_apply_round_off:
+                    raise UserError(_("You cannot modify Round Off on a posted move."))
+        return super().write(vals)
 
     @api.depends(
         'invoice_line_ids.sale_line_ids.order_id.ks_zone',
@@ -743,10 +765,221 @@ class AccountMove(models.Model):
 
 
 
+    def get_printable_amount_untaxed(self):
+        """Return sum of price_subtotal for printable lines (excludes advance/downpayment lines)."""
+        self.ensure_one()
+        return sum(self.get_printable_invoice_lines().mapped('price_subtotal'))
+
     def get_printable_amount_total(self):
         """Return the total amount for printable lines (excluding advance/downpayment lines)."""
         self.ensure_one()
-        return sum(line.price_total for line in self.get_printable_invoice_lines())
+        total = sum(line.price_total for line in self.get_printable_invoice_lines())
+        round_off = getattr(self, 'ks_round_off', 0.0) or 0.0
+        return total - round_off
+
+    @api.depends(
+        'ks_apply_round_off',
+        'invoice_cash_rounding_id',
+        'move_type',
+        'currency_id',
+        'company_id',
+        'invoice_line_ids.price_subtotal',
+        'invoice_line_ids.price_total',
+        'invoice_line_ids.tax_ids',
+        'invoice_line_ids.display_type',
+        'line_ids.amount_currency',
+        'line_ids.balance',
+        'line_ids.tax_repartition_line_id',
+    )
+    def _compute_ks_round_off(self):
+        AccountTax = self.env['account.tax']
+        for move in self:
+            if not move.ks_apply_round_off or not move.is_invoice(include_receipts=True) or move.invoice_cash_rounding_id:
+                move.ks_round_off = 0.0
+                continue
+            currency = move.currency_id or move.company_id.currency_id
+            company = move.company_id or self.env.company
+            if not currency or not company:
+                move.ks_round_off = 0.0
+                continue
+            base_lines, _tax_lines = move._get_rounded_base_and_tax_lines()
+            non_rounding_base_lines = [
+                bl for bl in base_lines if bl.get('special_type') != 'cash_rounding'
+            ]
+            summary = AccountTax._get_tax_totals_summary(
+                base_lines=non_rounding_base_lines,
+                currency=currency,
+                company=company,
+                cash_rounding=None,
+            )
+            raw_total = summary['base_amount_currency'] + summary['tax_amount_currency']
+            move.ks_round_off = currency.round(raw_total - round(raw_total))
+
+    @api.depends('ks_round_off', 'ks_apply_round_off', 'invoice_cash_rounding_id')
+    def _compute_tax_totals(self):
+        super()._compute_tax_totals()
+        for move in self:
+            if not move.tax_totals or not move.is_invoice(include_receipts=True) or move.invoice_cash_rounding_id:
+                continue
+            tax_totals = dict(move.tax_totals)
+            round_off = move.ks_round_off or 0.0
+            currency = move.currency_id or move.company_id.currency_id
+            company_currency = move.company_id.currency_id
+            if move.ks_apply_round_off and round_off and currency and not currency.is_zero(round_off):
+                desired_cr = -round_off
+                if currency == company_currency or not company_currency:
+                    desired_cr_company = desired_cr
+                elif move.invoice_currency_rate:
+                    desired_cr_company = company_currency.round(desired_cr / move.invoice_currency_rate)
+                else:
+                    desired_cr_company = currency._convert(
+                        desired_cr,
+                        company_currency,
+                        move.company_id,
+                        move.invoice_date or move.date or fields.Date.context_today(move),
+                    )
+                tax_totals['cash_rounding_base_amount_currency'] = desired_cr
+                tax_totals['cash_rounding_base_amount'] = desired_cr_company
+                tax_totals['total_amount_currency'] = (
+                    tax_totals['base_amount_currency'] + tax_totals['tax_amount_currency'] + desired_cr
+                )
+                tax_totals['total_amount'] = (
+                    tax_totals['base_amount'] + tax_totals['tax_amount'] + desired_cr_company
+                )
+            else:
+                tax_totals.pop('cash_rounding_base_amount_currency', None)
+                tax_totals.pop('cash_rounding_base_amount', None)
+                tax_totals['total_amount_currency'] = (
+                    tax_totals['base_amount_currency'] + tax_totals['tax_amount_currency']
+                )
+                tax_totals['total_amount'] = (
+                    tax_totals['base_amount'] + tax_totals['tax_amount']
+                )
+            move.tax_totals = tax_totals
+
+    def _get_ks_round_off_account(self, is_loss):
+        """Resolve the profit or loss account for invoice/bill Round Off journal items."""
+        self.ensure_one()
+        company = self.company_id or self.env.company
+        Account = self.env['account.account']
+        company_domain = [('company_ids', 'parent_of', company.id), ('deprecated', '=', False)]
+
+        # 1. Prefer configured cash rounding accounts (e.g. l10n_in Half Up)
+        l10n_in_cr = self.env.ref('l10n_in.cash_rounding_in_half_up', raise_if_not_found=False)
+        cash_roundings = (l10n_in_cr if l10n_in_cr else self.env['account.cash.rounding']) | self.env['account.cash.rounding'].search([
+            ('strategy', '=', 'add_invoice_line'),
+        ])
+        for cr in cash_roundings:
+            cr_comp = cr.with_company(company)
+            acc = cr_comp.loss_account_id if is_loss else cr_comp.profit_account_id
+            if acc and not acc.deprecated and acc.account_type not in ('asset_receivable', 'liability_payable', 'off_balance'):
+                return acc
+
+        # 2. Search for dedicated Round Off account in company COA
+        target_types = ('expense', 'expense_direct_cost', 'expense_depreciation') if is_loss else ('income', 'income_other')
+        round_acc = Account.search(company_domain + [
+            ('name', 'ilike', 'round'),
+            ('account_type', 'in', target_types),
+        ], limit=1)
+        if not round_acc:
+            round_acc = Account.search(company_domain + [
+                ('name', 'ilike', 'round'),
+                ('account_type', 'not in', ('asset_receivable', 'liability_payable', 'off_balance')),
+            ], limit=1)
+        if round_acc:
+            return round_acc
+
+        # 3. Fallback to company exchange/EPD accounts, generic income/expense, or product line account
+        if is_loss:
+            acc = company.expense_currency_exchange_account_id or company.account_journal_early_pay_discount_loss_account_id
+        else:
+            acc = company.income_currency_exchange_account_id or company.account_journal_early_pay_discount_gain_account_id
+        if acc and not acc.deprecated:
+            return acc
+
+        generic_acc = Account.search(company_domain + [('account_type', 'in', target_types)], limit=1)
+        if generic_acc:
+            return generic_acc
+
+        product_line = self.line_ids.filtered(
+            lambda l: l.display_type == 'product' and l.account_id and l.account_id.account_type not in ('asset_receivable', 'liability_payable', 'off_balance')
+        )[:1]
+        return product_line.account_id if product_line else Account
+
+    def _recompute_cash_rounding_lines(self):
+        self.ensure_one()
+        if self.invoice_cash_rounding_id:
+            return super()._recompute_cash_rounding_lines()
+
+        existing_cash_rounding_line = self.line_ids.filtered(lambda line: line.display_type == 'rounding')
+        if not self.ks_apply_round_off or not self.is_invoice(include_receipts=True):
+            if existing_cash_rounding_line:
+                existing_cash_rounding_line.unlink()
+            return
+
+        # If switching away from a tax-repartition rounding line, drop it cleanly
+        if existing_cash_rounding_line and existing_cash_rounding_line.tax_repartition_line_id:
+            existing_cash_rounding_line.unlink()
+            existing_cash_rounding_line = self.env['account.move.line']
+
+        currency = self.currency_id or self.company_id.currency_id
+        company_currency = self.company_id.currency_id
+        if not currency or not company_currency:
+            return
+
+        others_lines = self.line_ids.filtered(
+            lambda line: line.account_id.account_type not in ('asset_receivable', 'liability_payable')
+        ) - existing_cash_rounding_line
+        total_amount_currency = sum(others_lines.mapped('amount_currency'))
+        sign = self.direction_sign
+        raw_total = sign * total_amount_currency
+        expected_total = round(raw_total)
+        diff_amount_currency = currency.round((sign * expected_total) - total_amount_currency)
+
+        if currency == company_currency:
+            diff_balance = diff_amount_currency
+        elif self.invoice_currency_rate:
+            diff_balance = company_currency.round(diff_amount_currency / self.invoice_currency_rate)
+        else:
+            diff_balance = currency._convert(
+                diff_amount_currency,
+                company_currency,
+                self.company_id,
+                self.invoice_date or self.date or fields.Date.context_today(self),
+            )
+
+        if currency.is_zero(diff_amount_currency) and company_currency.is_zero(diff_balance):
+            existing_cash_rounding_line.unlink()
+            return
+
+        if (
+            existing_cash_rounding_line
+            and float_compare(existing_cash_rounding_line.balance, diff_balance, precision_rounding=company_currency.rounding) == 0
+            and float_compare(existing_cash_rounding_line.amount_currency, diff_amount_currency, precision_rounding=currency.rounding) == 0
+        ):
+            return
+
+        account = self._get_ks_round_off_account(is_loss=(diff_balance > 0.0))
+        if not account:
+            return
+
+        rounding_line_vals = {
+            'name': _('Round Off'),
+            'balance': diff_balance,
+            'amount_currency': diff_amount_currency,
+            'partner_id': self.commercial_partner_id.id,
+            'move_id': self.id,
+            'currency_id': currency.id,
+            'company_id': self.company_id.id,
+            'company_currency_id': company_currency.id,
+            'display_type': 'rounding',
+            'account_id': account.id,
+            'tax_ids': [Command.clear()],
+        }
+        if existing_cash_rounding_line:
+            existing_cash_rounding_line.write(rounding_line_vals)
+        else:
+            self.env['account.move.line'].create(rounding_line_vals)
 
     def get_printable_invoice_lines(self):
         """Return invoice lines for printing, excluding advance/downpayment lines."""

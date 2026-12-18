@@ -21,9 +21,10 @@
                 <t t-set="purchase_order" t-value="doc.get_purchase_order_info()"/>
                 <t t-set="delivery_partner" t-value="doc.partner_shipping_id or doc.partner_id"/>
                 <t t-set="total_qty" t-value="doc.get_printable_total_qty()"/>
-                <t t-set="total_untaxed" t-value="doc.amount_untaxed"/>
+                <t t-set="total_untaxed" t-value="doc.get_printable_amount_untaxed()"/>
                 <t t-set="total_tax" t-value="doc.amount_tax"/>
                 <t t-set="total_amount" t-value="doc.amount_total"/>
+                <t t-set="round_off" t-value="doc.ks_round_off or 0.0"/>
                 <t t-set="gst_info" t-value="doc.get_invoice_gst_tax_info()"/>
                 <t t-set="total_taxable" t-value="gst_info['total_taxable']"/>
                 <t t-set="total_cgst" t-value="gst_info['total_cgst']"/>
@@ -295,6 +296,23 @@
                                 <td style="border:1px solid #000; padding:4px; text-align:right;">INR <t t-esc="doc.format_number(grp['igst_amount'] * inr_rate, digits=2)"/></td>
                             </tr>
                         </t>
+                    </t>
+
+                    <!-- ROUND OFF ROW -->
+                    <t t-if="round_off != 0">
+                        <tr>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;">Round Off</td>
+                            <td t-if="not is_dubai_hk" style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td t-if="not is_dubai_hk" style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px;"></td>
+                            <td style="border:1px solid #000; padding:4px; text-align:right;">
+                                <t t-if="round_off &gt; 0">(-)</t><t t-esc="curr_symbol"/> <t t-esc="doc.format_number(abs(round_off), digits=2)"/>
+                            </td>
+                        </tr>
                     </t>
 
                     <!-- TOTAL ROW -->
