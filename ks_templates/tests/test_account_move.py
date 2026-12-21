@@ -575,6 +575,38 @@ class TestAccountMove(KsTemplatesCommon):
                 'Apple macbook pro max m5(silver,36/2tb, loose , fresh)[PART-999]',
             )
 
+    def test_branch_only_user_available_banks_no_res_company_access_error(self):
+        """Branch-only users must not hit res.company read AccessError on invoice/company stamp."""
+        branch_company = self.env['res.company'].create({
+            'name': 'Branch Invoice Test Company',
+            'parent_id': self.company.id,
+        })
+        parent_bank_acc = self.env['res.partner.bank'].create({
+            'acc_number': '555566667777',
+            'partner_id': self.company.partner_id.id,
+            'company_id': False,
+        })
+        branch_user = self.env['res.users'].create({
+            'name': 'Branch Billing User',
+            'login': 'branch_billing_user_test',
+            'company_id': branch_company.id,
+            'company_ids': [(6, 0, [branch_company.id])],
+            'groups_id': [(6, 0, [
+                self.env.ref('base.group_user').id,
+                self.env.ref('account.group_account_invoice').id,
+            ])],
+        })
+        Move = self.env['account.move'].with_user(branch_user).with_company(branch_company)
+        new_inv = Move.new({
+            'move_type': 'out_invoice',
+            'company_id': branch_company.id,
+            'partner_id': self.supplier.id,
+        })
+        new_inv._compute_ks_available_bank_ids()
+        self.assertIn(parent_bank_acc, new_inv.ks_available_bank_ids)
+        # Also verify effective_stamp_image traversal does not raise AccessError
+        _ = branch_company.with_user(branch_user).effective_stamp_image
+
     def test_get_all_buyer_order_references(self):
         """Test buyer order reference prefers linked SO client_order_ref and falls back to invoice ref."""
         self.invoice.ref = 'INV-REF-001'
