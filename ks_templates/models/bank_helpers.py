@@ -158,11 +158,12 @@ def get_available_partner_banks(record):
         ('partner_id', 'in', own_partner_ids),
         ('journal_id.company_id', '=', company.id),
     ]
-    if company.parent_id and company.parent_id.partner_id:
+    parent_company = company.sudo().parent_id
+    if parent_company and parent_company.partner_id:
         domain = [
             '|',
             '&',
-            ('partner_id', '=', company.parent_id.partner_id.id),
+            ('partner_id', '=', parent_company.partner_id.id),
             ('company_id', 'in', [False, company.id]),
             *domain,
         ]
