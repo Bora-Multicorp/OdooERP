@@ -22,7 +22,7 @@ class ResCompany(models.Model):
     def _compute_effective_stamp_image(self):
         for company in self:
             stamp = False
-            curr = company
+            curr = company.sudo()
             while curr:
                 if curr.stamp_image:
                     stamp = curr.stamp_image

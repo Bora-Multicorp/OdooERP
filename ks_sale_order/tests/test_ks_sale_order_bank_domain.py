@@ -122,3 +122,34 @@ class TestSaleOrderBankDomain(TransactionCase):
         order._compute_ks_available_bank_ids()
         order._onchange_clear_invalid_ks_bank_id()
         self.assertFalse(order.ks_bank_id)
+
+    def test_05_branch_only_user_new_quotation_no_res_company_access_error(self):
+        """Branch-only users must not hit res.company read AccessError on new quotation."""
+        branch_company = self.env['res.company'].create({
+            'name': 'BORA TECHNOVATION PRIVATE LIMITED - Branch Test',
+            'parent_id': self.company_in.id,
+            'country_id': self.country_in.id,
+        })
+        shared_parent_bank_acc = self.env['res.partner.bank'].create({
+            'acc_number': '444455556666',
+            'bank_id': self.bank_hdfc.id,
+            'partner_id': self.company_in.partner_id.id,
+            'company_id': False,
+        })
+        branch_user = self.env['res.users'].create({
+            'name': 'Branch Sales User',
+            'login': 'branch_sales_user_test',
+            'company_id': branch_company.id,
+            'company_ids': [(6, 0, [branch_company.id])],
+            'groups_id': [(6, 0, [
+                self.env.ref('base.group_user').id,
+                self.env.ref('sales_team.group_sale_salesman').id,
+            ])],
+        })
+        SaleOrder = self.env['sale.order'].with_user(branch_user).with_company(branch_company)
+        new_order = SaleOrder.new({
+            'company_id': branch_company.id,
+            'partner_id': self.domestic_customer.id,
+        })
+        new_order._compute_ks_available_bank_ids()
+        self.assertIn(shared_parent_bank_acc, new_order.ks_available_bank_ids)
