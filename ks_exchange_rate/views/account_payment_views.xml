@@ -12,7 +12,7 @@
                        invisible="is_exchange == False" readonly="state != 'draft'"/>
                 <field name="exchanged_amount"
                        digits="[16,2]"
-                       readonly="1"
+                       readonly="state != 'draft'"
                        invisible="currency_id == company_currency_id"
                        widget="monetary"
                        options="{'currency_field': 'company_currency_id'}"/>

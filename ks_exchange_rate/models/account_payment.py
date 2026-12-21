@@ -1,16 +1,27 @@
 # -*- coding: utf-8 -*-
-from odoo import api, fields, models
+from odoo import _, api, fields, models
+from odoo.exceptions import ValidationError
+
 
 class AccountPayment(models.Model):
     """Extend account.payment to add exchanged amount calculation based on exchange rate"""
     _inherit = 'account.payment'
 
-    is_exchange = fields.Boolean(string='Apply Manual Currency', help='allows users to manually apply an exchange rate')
-    rate = fields.Float(string='Exchange Rate', help='1 [foreign currency] = X [company currency]. Example: 1 USD = 100 INR → enter 100', default=0.0)
+    is_exchange = fields.Boolean(
+        string='Apply Manual Currency',
+        help='allows users to manually apply an exchange rate',
+    )
+    rate = fields.Float(
+        string='Exchange Rate',
+        help='1 [foreign currency] = X [company currency]. Example: 1 USD = 100 INR → enter 100',
+        default=0.0,
+    )
     exchanged_amount = fields.Monetary(
         string='Exchanged Currency Amount',
         compute='_compute_exchanged_amount',
+        inverse='_inverse_exchanged_amount',
         store=True,
+        readonly=False,
         currency_field='company_currency_id',
         help='Calculated as: Total Amount × Exchange Rate. '
              'Example: If total is 200 USD and rate is 50 (1 USD = 50 INR), then exchanged currency amount = 200 × 50 = 10,000 INR',
@@ -26,12 +37,34 @@ class AccountPayment(models.Model):
 
     @api.onchange('is_exchange')
     def _onchange_is_exchange(self):
+        if not self.is_exchange or not self.rate:
+            self._fetch_rate_from_currency()
+
+    @api.onchange('currency_id')
+    def _onchange_currency_id_fetch_rate(self):
+        self._fetch_rate_from_currency()
+
+    @api.onchange('date')
+    def _onchange_date_fetch_rate(self):
         if not self.is_exchange:
             self._fetch_rate_from_currency()
 
-    @api.onchange('currency_id', 'date')
-    def _onchange_currency_id_fetch_rate(self):
-        self._fetch_rate_from_currency()
+    def _get_effective_rate(self):
+        """Return manual exchange rate when set, otherwise the currency conversion rate."""
+        self.ensure_one()
+        if not self.currency_id or not self.company_currency_id or self.currency_id == self.company_currency_id:
+            return 0.0
+        if self.rate and self.rate > 0:
+            return self.rate
+        try:
+            return self.env['res.currency']._get_conversion_rate(
+                from_currency=self.currency_id,
+                to_currency=self.company_currency_id,
+                company=self.company_id,
+                date=self.date or fields.Date.context_today(self),
+            )
+        except Exception:
+            return 0.0
 
     def _fetch_rate_from_currency(self):
         if self.currency_id and self.company_currency_id and self.currency_id != self.company_currency_id:
@@ -47,20 +80,65 @@ class AccountPayment(models.Model):
         else:
             self.rate = 0.0
 
-    @api.depends('amount', 'rate', 'currency_id', 'company_currency_id')
-    def _compute_exchanged_amount(self):
-        """Calculate exchanged amount based on total amount and exchange rate
+    def _reverse_calculate_amount_from_exchanged(self):
+        """Reverse-calculate payment `amount` in `currency_id` from `exchanged_amount`."""
+        self.ensure_one()
+        if not self.currency_id or not self.company_currency_id or self.currency_id == self.company_currency_id:
+            return
+        if self.exchanged_amount and self.exchanged_amount < 0:
+            raise ValidationError(_('Exchanged Currency Amount cannot be negative.'))
+        effective_rate = self._get_effective_rate()
+        if effective_rate <= 0:
+            return
+        if not self.rate or self.rate <= 0:
+            self.rate = effective_rate
+        new_amount = self.currency_id.round(self.exchanged_amount / effective_rate) if self.exchanged_amount else 0.0
+        if self.currency_id.compare_amounts(self.amount, new_amount) != 0:
+            self.amount = new_amount
 
-        Formula: exchanged_amount = amount_total / rate
-        Example: If Payment total is 200 USD and rate is 50, then exchanged_amount = 200 / 50 = 4
-        """
+    @api.onchange('exchanged_amount')
+    def _onchange_exchanged_amount(self):
+        """Reverse-calculate payment amount when user edits Exchanged Currency Amount."""
+        for record in self:
+            if not record.currency_id or not record.company_currency_id or record.currency_id == record.company_currency_id:
+                continue
+            if record.exchanged_amount and record.exchanged_amount < 0:
+                return {
+                    'warning': {
+                        'title': _('Invalid Amount'),
+                        'message': _('Exchanged Currency Amount cannot be negative.'),
+                    }
+                }
+            # Protect exchanged_amount so updating `amount` does not snap the user's input back via compute.
+            with self.env.protecting([self._fields['exchanged_amount']], record):
+                record._reverse_calculate_amount_from_exchanged()
+
+    @api.depends('amount', 'rate', 'currency_id', 'company_currency_id', 'date')
+    def _compute_exchanged_amount(self):
+        """Calculate exchanged amount based on total amount and exchange rate."""
         for record in self:
             exchanged_amount = 0.0
-            if (record.currency_id != record.company_currency_id and
-                    record.rate and record.rate > 0 and
-                    record.amount):
-                # Calculate: document_total / exchange_rate
-                # Example: 200 USD / 50 = 4
-                exchanged_amount = record.amount * record.rate
+            effective_rate = record._get_effective_rate()
+            if (
+                record.currency_id
+                and record.company_currency_id
+                and record.currency_id != record.company_currency_id
+                and effective_rate > 0
+                and record.amount
+            ):
+                exchanged_amount = record.company_currency_id.round(record.amount * effective_rate)
             record.exchanged_amount = exchanged_amount
+
+    def _inverse_exchanged_amount(self):
+        """Reverse-calculate payment amount when exchanged_amount is written directly."""
+        for record in self:
+            if not record.currency_id or not record.company_currency_id or record.currency_id == record.company_currency_id:
+                continue
+            effective_rate = record._get_effective_rate()
+            if effective_rate <= 0:
+                continue
+            computed_exchanged = record.company_currency_id.round(record.amount * effective_rate)
+            if record.company_currency_id.compare_amounts(record.exchanged_amount, computed_exchanged) == 0:
+                continue
+            record._reverse_calculate_amount_from_exchanged()
 
