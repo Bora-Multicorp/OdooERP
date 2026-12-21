@@ -280,9 +280,11 @@ class InsurancePolicy(models.Model):
             
             partner = False
             if rec.insurance_company_id:
-                partner = rec.env['res.partner'].search([
-                    ('name', '=', rec.insurance_company_id.name),
-                ], limit=1)
+                partner = rec.insurance_company_id.partner_id
+                if not partner:
+                    partner = rec.env['res.partner'].search([
+                        ('name', '=', rec.insurance_company_id.name),
+                    ], limit=1)
                 if not partner:
                     partner = rec.env['res.partner'].sudo().create({
                         'name': rec.insurance_company_id.name,

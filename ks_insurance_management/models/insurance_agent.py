@@ -5,27 +5,20 @@ from odoo import fields, models
 
 class InsuranceAgent(models.Model):
     _name = 'insurance.agent'
+    _inherit = ['insurance.partner.mixin']
     _description = 'Insurance Agent'
     _order = 'name'
 
+    partner_id = fields.Many2one(
+        'res.partner',
+        string='Agent Name',
+        domain="[('category_id.name', '=ilike', 'Insurance Agent')]",
+        help='Select the contact tagged as "Insurance Agent" for this agent.',
+    )
     name = fields.Char(
         string='Agent Name',
         required=True,
         help='Full name of the insurance broker or agent who arranged the policy.',
-    )
-    company_id = fields.Many2one(
-        'res.company',
-        string='Company',
-        default=lambda self: self.env.company,
-        help='Leave empty to make this agent available across all companies.',
-    )
-    phone = fields.Char(
-        string='Phone',
-        help='Contact phone number for the agent.',
-    )
-    email = fields.Char(
-        string='Email',
-        help='Email address of the agent for policy and renewal communications.',
     )
     license_no = fields.Char(
         string='License Number',
@@ -36,10 +29,6 @@ class InsuranceAgent(models.Model):
         'insurance.company',
         string='Insurance Company',
         help='The insurance company this agent is primarily associated with or represents.',
-    )
-    active = fields.Boolean(
-        default=True,
-        help='Uncheck to archive this agent. Archived agents will not appear in policy dropdowns.',
     )
     policy_ids = fields.One2many(
         'insurance.policy',
