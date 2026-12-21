@@ -17,13 +17,13 @@
         <record id="rule_insurance_company_company" model="ir.rule">
             <field name="name">Insurance Company: multi-company</field>
             <field name="model_id" ref="model_insurance_company"/>
-            <field name="domain_force">[('company_id', 'in', [False] + user.company_ids.ids)]</field>
+            <field name="domain_force">['|', '&amp;', ('company_ids', '=', False), ('company_id', 'in', [False] + user.company_ids.ids), ('company_ids', 'in', user.company_ids.ids)]</field>
             <field name="groups" eval="[(4, ref('base.group_user'))]"/>
         </record>
         <record id="rule_insurance_agent_company" model="ir.rule">
             <field name="name">Insurance Agent: multi-company</field>
             <field name="model_id" ref="model_insurance_agent"/>
-            <field name="domain_force">[('company_id', 'in', [False] + user.company_ids.ids)]</field>
+            <field name="domain_force">['|', '&amp;', ('company_ids', '=', False), ('company_id', 'in', [False] + user.company_ids.ids), ('company_ids', 'in', user.company_ids.ids)]</field>
             <field name="groups" eval="[(4, ref('base.group_user'))]"/>
         </record>
         <record id="rule_insurance_type_company" model="ir.rule">

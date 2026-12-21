@@ -62,11 +62,15 @@
     <field name="model">insurance.company</field>
     <field name="arch" type="xml">
       <form><sheet><group>
-        <field name="name"/>
-        <field name="company_id" groups="base.group_multi_company"/>
+        <field name="name" invisible="1"/>
+        <field name="partner_id" string="Insurance Company Name" required="1"/>
+        <field name="company_id" invisible="1"/>
+        <field name="company_ids" widget="many2many_tags" readonly="1"/>
         <field name="contact_person"/>
-        <field name="phone"/><field name="email"/>
-        <field name="address"/><field name="active"/>
+        <field name="phone" readonly="1"/>
+        <field name="email" readonly="1"/>
+        <field name="address" readonly="1"/>
+        <field name="active"/>
       </group></sheet></form>
     </field>
   </record>
@@ -75,9 +79,12 @@
     <field name="model">insurance.company</field>
     <field name="arch" type="xml">
       <list>
-        <field name="name"/><field name="company_id" groups="base.group_multi_company"/>
+        <field name="name"/>
+        <field name="partner_id" string="Contact" optional="show"/>
+        <field name="company_ids" widget="many2many_tags" optional="show"/>
         <field name="contact_person"/>
-        <field name="phone"/><field name="email"/>
+        <field name="phone"/>
+        <field name="email"/>
       </list>
     </field>
   </record>
@@ -94,10 +101,16 @@
     <field name="arch" type="xml">
       <form><sheet>
         <group>
-          <field name="name"/><field name="company_id" groups="base.group_multi_company"/>
-          <field name="phone"/>
-          <field name="email"/><field name="license_no"/>
-          <field name="insurance_company_id"/><field name="active"/>
+          <field name="name" invisible="1"/>
+          <field name="partner_id" string="Agent Name" required="1"/>
+          <field name="company_id" invisible="1"/>
+          <field name="company_ids" widget="many2many_tags" readonly="1"/>
+          <field name="phone" readonly="1"/>
+          <field name="email" readonly="1"/>
+          <field name="address" readonly="1"/>
+          <field name="license_no"/>
+          <field name="insurance_company_id"/>
+          <field name="active"/>
         </group>
         <notebook>
           <page string="Policies">
@@ -118,9 +131,12 @@
     <field name="model">insurance.agent</field>
     <field name="arch" type="xml">
       <list>
-        <field name="name"/><field name="company_id" groups="base.group_multi_company"/>
+        <field name="name"/>
+        <field name="partner_id" string="Contact" optional="show"/>
+        <field name="company_ids" widget="many2many_tags" optional="show"/>
         <field name="phone"/>
-        <field name="email"/><field name="policy_count"/>
+        <field name="email"/>
+        <field name="policy_count"/>
       </list>
     </field>
   </record>
