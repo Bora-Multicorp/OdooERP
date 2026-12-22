@@ -105,24 +105,45 @@ class TestAccountPaymentExchange(TransactionCase):
         self.assertAlmostEqual(payment.amount, 272.29, places=2)
         self.assertAlmostEqual(payment.exchanged_amount, 1000.0, places=2)
 
-    def test_03_forward_calculation_and_standard_journal_posting(self):
-        """Forward amount -> exchanged_amount works and posting uses standard amount process."""
-        payment = self.env['account.payment'].create({
-            'payment_type': 'inbound',
-            'partner_type': 'customer',
+    def test_03_usd_posting_uses_exchanged_amount_and_aed_uses_amount(self):
+        """USD payments post company-currency Debit/Credit with exchanged_amount; AED payments post with amount."""
+        # 1) USD entry with manual/exact exchanged_amount = 1000.00 AED (system rate is 4.0 -> 250 USD,
+        #    override with manual rate or rounding difference: amount=272.29 USD, exchanged_amount=1000.00 AED).
+        usd_payment = self.env['account.payment'].create({
+            'payment_type': 'outbound',
+            'partner_type': 'supplier',
             'partner_id': self.partner.id,
             'journal_id': self.bank_journal_aed.id,
             'date': self.today,
             'currency_id': self.usd.id,
-            'exchanged_amount': 800.0,
+            'is_exchange': True,
+            'rate': 3.6725,
+            'exchanged_amount': 1000.0,
         })
-        self.assertAlmostEqual(payment.amount, 200.0, places=2)
-        payment.action_post()
-        self.assertTrue(payment.move_id)
-        liquidity_lines, counterpart_lines, _writeoff = payment._seek_for_lines()
-        self.assertAlmostEqual(sum(liquidity_lines.mapped('amount_currency')), 200.0, places=2)
-        self.assertAlmostEqual(sum(liquidity_lines.mapped('balance')), 800.0, places=2)
-        self.assertAlmostEqual(sum(counterpart_lines.mapped('amount_currency')), -200.0, places=2)
+        self.assertAlmostEqual(usd_payment.amount, 272.29, places=2)
+        self.assertAlmostEqual(usd_payment.amount_company_currency_signed, -1000.0, places=2)
+        usd_payment.action_post()
+        self.assertTrue(usd_payment.move_id)
+        liquidity_lines, counterpart_lines, _writeoff = usd_payment._seek_for_lines()
+        self.assertAlmostEqual(sum(liquidity_lines.mapped('amount_currency')), -272.29, places=2)
+        self.assertAlmostEqual(sum(liquidity_lines.mapped('balance')), -1000.0, places=2)
+        self.assertAlmostEqual(sum(counterpart_lines.mapped('balance')), 1000.0, places=2)
+
+        # 2) AED entry posts with `amount` field as per standard process.
+        aed_payment = self.env['account.payment'].create({
+            'payment_type': 'outbound',
+            'partner_type': 'supplier',
+            'partner_id': self.partner.id,
+            'journal_id': self.bank_journal_aed.id,
+            'date': self.today,
+            'currency_id': self.aed.id,
+            'amount': 5000.0,
+        })
+        aed_payment.action_post()
+        self.assertTrue(aed_payment.move_id)
+        liquidity_lines, counterpart_lines, _writeoff = aed_payment._seek_for_lines()
+        self.assertAlmostEqual(sum(liquidity_lines.mapped('balance')), -5000.0, places=2)
+        self.assertAlmostEqual(sum(counterpart_lines.mapped('balance')), 5000.0, places=2)
 
     def test_04_negative_exchanged_amount_rejected(self):
         """Negative exchanged_amount raises ValidationError."""

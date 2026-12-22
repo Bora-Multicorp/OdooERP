@@ -142,3 +142,51 @@ class AccountPayment(models.Model):
                 continue
             record._reverse_calculate_amount_from_exchanged()
 
+    def _prepare_move_lines_per_type(self, write_off_line_vals=None, force_balance=None):
+        """Post foreign-currency payments in company currency using `exchanged_amount`.
+
+        When the payment currency matches the company currency (e.g. AED), standard
+        `amount` posting is used. When in a foreign currency (e.g. USD), pass
+        `exchanged_amount` as `force_balance` so the posted Debit/Credit matches
+        Exchanged Currency Amount in company currency.
+        """
+        self.ensure_one()
+        if (
+            force_balance is None
+            and not write_off_line_vals
+            and self.currency_id
+            and self.company_currency_id
+            and self.currency_id != self.company_currency_id
+            and not self.currency_id.is_zero(self.amount)
+            and not self.company_currency_id.is_zero(self.exchanged_amount)
+        ):
+            force_balance = self.exchanged_amount
+        return super()._prepare_move_lines_per_type(
+            write_off_line_vals=write_off_line_vals,
+            force_balance=force_balance,
+        )
+
+    @api.model
+    def _get_trigger_fields_to_synchronize(self):
+        return (
+            *super()._get_trigger_fields_to_synchronize(),
+            'exchanged_amount',
+            'rate',
+            'is_exchange',
+        )
+
+    @api.depends('exchanged_amount')
+    def _compute_amount_company_currency_signed(self):
+        super()._compute_amount_company_currency_signed()
+        for payment in self:
+            if (
+                not payment.move_id
+                and payment.currency_id
+                and payment.company_currency_id
+                and payment.currency_id != payment.company_currency_id
+                and not payment.company_currency_id.is_zero(payment.exchanged_amount)
+            ):
+                payment.amount_company_currency_signed = (
+                    -payment.exchanged_amount if payment.payment_type == 'outbound' else payment.exchanged_amount
+                )
+
