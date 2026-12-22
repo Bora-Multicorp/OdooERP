@@ -30,3 +30,14 @@ class SaleOrder(models.Model):
 
         res.update(company._ks_prepare_intercompany_commercial_vals(self, 'incoterm', 'incoterm_id'))
         return res
+
+
+class SaleOrderLine(models.Model):
+    _inherit = 'sale.order.line'
+
+    def _get_location_final(self):
+        """Ensure inter-company sales lines also fall back if property_stock_customer is unset."""
+        location = super()._get_location_final()
+        if not location:
+            location = self._ks_resolve_location_final_fallback()
+        return location
