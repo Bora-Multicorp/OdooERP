@@ -135,9 +135,41 @@ class PurchaseOrderLine(models.Model):
         if lines_to_check:
             return super(PurchaseOrderLine, lines_to_check)._unlink_except_purchase_or_done()
 
+    def _compute_tax_id(self):
+        AccountFiscalPosition = self.env['account.fiscal.position']
+        for line in self:
+            if line.display_type:
+                line.taxes_id = False
+                continue
+            if getattr(line.order_id, 'ks_no_tax_allowed', False):
+                line.taxes_id = False
+                continue
+            line_company = line.with_company(line.company_id)
+            order = line_company.order_id
+            if order._is_indian_gst_company():
+                fpos = order.fiscal_position_id or order._get_in_purchase_fiscal_position()
+            else:
+                fpos = order.fiscal_position_id or order.fiscal_position_id._get_fiscal_position(order.partner_id)
+            taxes = line_company.product_id.supplier_taxes_id._filter_taxes_by_company(line_company.company_id)
+            mapped_taxes = fpos.map_tax(taxes)
+            if order._is_indian_gst_company() and not fpos and mapped_taxes:
+                # Guard against a product having both GST and IGST when no fiscal position is set
+                kinds = [AccountFiscalPosition._get_in_gst_tax_kind_and_rate(t)[0] for t in mapped_taxes]
+                has_gst = any(k in ('gst_group', 'cgst', 'sgst') for k in kinds)
+                has_igst = any(k == 'igst' for k in kinds)
+                if has_gst and has_igst:
+                    mapped_taxes = mapped_taxes.filtered(
+                        lambda t: AccountFiscalPosition._get_in_gst_tax_kind_and_rate(t)[0] != 'igst'
+                    )
+            line.taxes_id = mapped_taxes
+
     def write(self, vals):
         """Block normal users from changing taxes_id on confirmed/locked POs and track manual prices."""
-        if 'taxes_id' in vals:
+        if 'taxes_id' in vals and not (
+            self.env.su
+            or self.env.context.get('ks_skip_po_edit_protection')
+            or self.env.context.get('_ks_recomputing_taxes_from_fp')
+        ):
             for line in self:
                 if not line.order_id:
                     continue
