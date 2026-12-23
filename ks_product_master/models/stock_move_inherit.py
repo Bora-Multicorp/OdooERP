@@ -589,8 +589,8 @@ class StockMove(models.Model):
 class StockMoveLine(models.Model):
     _inherit = 'stock.move.line'
 
-    imei = fields.Char(string="IMEI 1", compute="_compute_imei", store=True, readonly=False)
-    imei2 = fields.Char(string='IMEI 2', compute="_compute_imei", store=True, readonly=False)
+    imei = fields.Char(string="IMEI 1", compute="_compute_imei", store=True, readonly=False, index=True)
+    imei2 = fields.Char(string='IMEI 2', compute="_compute_imei", store=True, readonly=False, index=True)
 
     made_in_country_id = fields.Many2one(
         'res.country',
@@ -614,10 +614,15 @@ class StockMoveLine(models.Model):
 
     @api.depends('lot_id')
     def _compute_imei(self):
-        for line in self:
-            # Incoming lines are filled in manually at receipt time; don't touch them here.
-            if not line.lot_id or (line.move_id.picking_id and line.move_id.picking_id.picking_type_id.code == 'incoming'):
-                continue
+        candidate_lines = self.filtered(
+            lambda line: line.lot_id and not (
+                line.move_id.picking_id and line.move_id.picking_id.picking_type_id.code == 'incoming'
+            )
+        )
+        if not candidate_lines:
+            return
+        if len(candidate_lines) == 1:
+            line = candidate_lines
             quant = self.env['stock.quant'].search([
                 ('product_id', '=', line.product_id.id),
                 ('location_id', '=', line.location_id.id),
@@ -626,6 +631,29 @@ class StockMoveLine(models.Model):
             if quant:
                 line.imei = quant.imei
                 line.imei2 = quant.imei2
+            return
+
+        product_ids = list({l.product_id.id for l in candidate_lines if l.product_id})
+        location_ids = list({l.location_id.id for l in candidate_lines if l.location_id})
+        lot_ids = list({l.lot_id.id for l in candidate_lines if l.lot_id})
+        quant_by_key = {}
+        chunk_size = 1000
+        for i in range(0, len(lot_ids), chunk_size):
+            quants = self.env['stock.quant'].search([
+                ('product_id', 'in', product_ids),
+                ('location_id', 'in', location_ids),
+                ('lot_id', 'in', lot_ids[i:i + chunk_size]),
+            ])
+            for row in quants.read(['product_id', 'location_id', 'lot_id', 'imei', 'imei2'], load=None):
+                key = (row['product_id'], row['location_id'], row['lot_id'])
+                if key not in quant_by_key:
+                    quant_by_key[key] = row
+
+        for line in candidate_lines:
+            row = quant_by_key.get((line.product_id.id, line.location_id.id, line.lot_id.id))
+            if row:
+                line.imei = row['imei']
+                line.imei2 = row['imei2']
 
     def write(self, vals):
         """Override to propagate country fields to quants and validate quant matches"""
@@ -776,29 +804,53 @@ class StockMoveLine(models.Model):
                             picking = line.move_id.picking_id
                             if picking and not picking.made_country:
                                 picking.sudo().write({'made_country': quant.made_country.id})
-            if line.move_id and not line.imei:
-                # 1️. First try: get IMEI from related incoming PO move lines
+        lines_needing_imei = move_lines.filtered(lambda l: l.move_id and not l.imei and l.lot_id)
+        if lines_needing_imei:
+            product_ids = list({l.product_id.id for l in lines_needing_imei if l.product_id})
+            lot_ids = list({l.lot_id.id for l in lines_needing_imei if l.lot_id})
+            po_imei_by_key = {}
+            chunk_size = 1000
+            for i in range(0, len(lot_ids), chunk_size):
                 related_moves = self.env['stock.move.line'].search([
-                    ('product_id', '=', line.product_id.id),
-                    ('lot_id', '=', line.lot_id.id),
+                    ('product_id', 'in', product_ids),
+                    ('lot_id', 'in', lot_ids[i:i + chunk_size]),
                     ('location_dest_id.usage', '=', 'internal'),
                     ('location_id.usage', '=', 'supplier'),
-                ], limit=1)
+                ])
+                for row in related_moves.read(['product_id', 'lot_id', 'imei', 'imei2'], load=None):
+                    key = (row['product_id'], row['lot_id'])
+                    if key not in po_imei_by_key:
+                        po_imei_by_key[key] = row
 
-                if related_moves:
-                    line.imei = related_moves.imei
-                    line.imei2 = related_moves.imei2
+            missing_quant_lines = []
+            for line in lines_needing_imei:
+                po_row = po_imei_by_key.get((line.product_id.id, line.lot_id.id))
+                if po_row:
+                    line.imei = po_row['imei']
+                    line.imei2 = po_row['imei2']
                 else:
-                    # 2️. Fallback: try to get from stock.quant (Inventory Adjustments)
-                    quant = self.env['stock.quant'].search([
-                        ('product_id', '=', line.product_id.id),
-                        ('lot_id', '=', line.lot_id.id),
-                        ('location_id', '=', line.location_id.id),
-                    ], limit=1)
+                    missing_quant_lines.append(line)
 
-                    if quant:
-                        line.imei = quant.imei
-                        line.imei2 = quant.imei2
+            if missing_quant_lines:
+                miss_prod_ids = list({l.product_id.id for l in missing_quant_lines if l.product_id})
+                miss_loc_ids = list({l.location_id.id for l in missing_quant_lines if l.location_id})
+                miss_lot_ids = list({l.lot_id.id for l in missing_quant_lines if l.lot_id})
+                quant_imei_by_key = {}
+                for i in range(0, len(miss_lot_ids), chunk_size):
+                    quants = self.env['stock.quant'].search([
+                        ('product_id', 'in', miss_prod_ids),
+                        ('lot_id', 'in', miss_lot_ids[i:i + chunk_size]),
+                        ('location_id', 'in', miss_loc_ids),
+                    ])
+                    for row in quants.read(['product_id', 'lot_id', 'location_id', 'imei', 'imei2'], load=None):
+                        key = (row['product_id'], row['lot_id'], row['location_id'])
+                        if key not in quant_imei_by_key:
+                            quant_imei_by_key[key] = row
+                for line in missing_quant_lines:
+                    q_row = quant_imei_by_key.get((line.product_id.id, line.lot_id.id, line.location_id.id))
+                    if q_row:
+                        line.imei = q_row['imei']
+                        line.imei2 = q_row['imei2']
 
         return move_lines
 
