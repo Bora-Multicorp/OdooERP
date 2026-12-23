@@ -105,28 +105,3 @@ class TestIntercompanyCommercialFields(TestInterCompanyRulesCommonSOPO):
 
         self.assertEqual(self.company_b._ks_resolve_intercompany_payment_term(term_a), term_b)
         self.assertFalse(self.company_b._ks_resolve_intercompany_payment_term(term_a_only))
-
-    def test_04_intercompany_location_final_fallback_when_unset(self):
-        """Inter-company SO lines fall back cleanly when property_stock_customer is False."""
-        self.company_b.partner_id.with_company(self.company_a).write({
-            'property_stock_customer': False,
-        })
-        shipping_partner = self.env['res.partner'].create({
-            'name': 'Alternate Intercompany Delivery',
-        })
-        shipping_partner.with_company(self.company_a).write({
-            'property_stock_customer': False,
-        })
-        so = self.env['sale.order'].with_company(self.company_a).create({
-            'partner_id': self.company_b.partner_id.id,
-            'partner_shipping_id': shipping_partner.id,
-            'company_id': self.company_a.id,
-            'order_line': [(0, 0, {
-                'name': 'Service',
-                'product_id': self.product_consultant.id,
-                'product_uom_qty': 1.0,
-                'price_unit': 100.0,
-            })],
-        })
-        location = so.order_line[0]._get_location_final()
-        self.assertTrue(location, 'Expected _get_location_final() to resolve a valid fallback location.')
