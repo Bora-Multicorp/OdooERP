@@ -557,13 +557,18 @@ class StockMoveLine(models.Model):
 
     @api.depends('lot_id')
     def _compute_imei(self):
+        if self.env.context.get('skip_imei_lot_validation'):
+            return
+        lines_to_compute = self.env['stock.move.line']
         for line in self:
-            if line.imei or line.imei2 or self.env.context.get('skip_imei_lot_validation'):
+            if line.imei or line.imei2:
                 continue
             picking = line.picking_id or (line.move_id and line.move_id.picking_id)
             if picking and picking.picking_type_id and picking.picking_type_id.code == 'incoming':
                 continue
-            super(StockMoveLine, line)._compute_imei()
+            lines_to_compute |= line
+        if lines_to_compute:
+            super(StockMoveLine, lines_to_compute)._compute_imei()
 
     def create(self, vals_list):
         records_vals = [vals_list] if isinstance(vals_list, dict) else vals_list

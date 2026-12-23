@@ -1,3 +1,4 @@
+from collections import defaultdict
 from datetime import date
 from dateutil.relativedelta import relativedelta
 from odoo.exceptions import ValidationError
@@ -11,8 +12,8 @@ from odoo import models, fields, api, _
 class StockQuantInherit(models.Model):
     _inherit = 'stock.quant'
 
-    imei = fields.Char(string='IMEI 1', tracking=True)
-    imei2 = fields.Char(string='IMEI 2', tracking=True)
+    imei = fields.Char(string='IMEI 1', tracking=True, index=True)
+    imei2 = fields.Char(string='IMEI 2', tracking=True, index=True)
     is_imei_readonly = fields.Boolean(string="IMEI Readonly", compute="_compute_is_imei_readonly")
     active_months = fields.Char(string="Activated Months", compute="_compute_active_months", store=True)
     activation_date = fields.Date(string="Activation Date", help="Mobile phone activation date.", tracking=True)
@@ -109,24 +110,56 @@ class StockQuantInherit(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        """Propagate IMEI and country fields from move lines in a single batched lookup."""
+        lot_ids = list(dict.fromkeys(vals['lot_id'] for vals in vals_list if vals.get('lot_id')))
+        is_inventory_mode = bool(self.env.context.get('inventory_mode'))
+        has_inventory_qty = any(
+            'inventory_quantity' in vals or 'inventory_quantity_auto_apply' in vals
+            for vals in vals_list
+        )
+        # Reuse the batch lookup across standard stock.quant.create()'s per-record
+        # recursive self.sudo().create(vals) calls during inventory_mode import/creation.
+        cached_ml = (
+            self.env.context.get('_quant_ml_cache')
+            if (is_inventory_mode and not has_inventory_qty)
+            else None
+        )
+        ml_by_lot = dict(cached_ml) if cached_ml is not None else {}
 
-        # dont remamber what this code for
-        for vals in vals_list:
-            lot_id = vals.get('lot_id')
-            if lot_id:
-                move_line = self.env['stock.move.line'].search([
-                    ('lot_id', '=', lot_id)
-                ], limit=1)
-                if move_line:
-                    vals['imei'] = move_line.imei or ''
-                    vals['imei2'] = move_line.imei2 or ''
+        if lot_ids:
+            missing_lot_ids = [lid for lid in lot_ids if lid not in ml_by_lot]
+            if missing_lot_ids:
+                move_lines = self.env['stock.move.line'].search([
+                    ('lot_id', 'in', missing_lot_ids),
+                ])
+                for row in move_lines.read(
+                    ['lot_id', 'imei', 'imei2', 'specs_made', 'made_country'],
+                    load=None,
+                ):
+                    lid = row['lot_id']
+                    if lid and lid not in ml_by_lot:
+                        ml_by_lot[lid] = row
+                for lid in missing_lot_ids:
+                    ml_by_lot.setdefault(lid, False)
+
+            for vals in vals_list:
+                lot_id = vals.get('lot_id')
+                move_data = ml_by_lot.get(lot_id) if lot_id else False
+                if move_data:
+                    vals['imei'] = move_data['imei'] or ''
+                    vals['imei2'] = move_data['imei2'] or ''
                     # Propagate country fields from move line if available
-                    if move_line.specs_made:
-                        vals['specs_made'] = move_line.specs_made.id
-                    if move_line.made_country:
-                        vals['made_country'] = move_line.made_country.id
+                    if move_data['specs_made']:
+                        vals['specs_made'] = move_data['specs_made']
+                    if move_data['made_country']:
+                        vals['made_country'] = move_data['made_country']
 
-        return super(StockQuantInherit, self).create(vals_list)
+        target = (
+            self.with_context(_quant_ml_cache=ml_by_lot)
+            if (is_inventory_mode and has_inventory_qty and ml_by_lot)
+            else self
+        )
+        return super(StockQuantInherit, target).create(vals_list)
 
     def write(self, vals):
         if 'imei' in vals or 'imei2' in vals:
@@ -146,8 +179,87 @@ class StockQuantInherit(models.Model):
             self._check_all_validations()
         return res
 
-    def _check_all_validations(self):
+    def _find_conflicting_imei_quants(self, pending_checks):
+        """Return first (record, imei) in pending_checks that duplicates active internal stock."""
+        if not pending_checks:
+            return None
 
+        imeis = list(dict.fromkeys(imei for _, imei in pending_checks if imei))
+        if not imeis:
+            return None
+
+        company_ids = {rec.company_id.id or False for rec, _ in pending_checks}
+        real_company_ids = [cid for cid in company_ids if cid]
+        has_false_company = False in company_ids
+        if real_company_ids and has_false_company:
+            company_domain = ['|', ('company_id', 'in', real_company_ids), ('company_id', '=', False)]
+        elif real_company_ids:
+            company_domain = [('company_id', 'in', real_company_ids)]
+        else:
+            company_domain = [('company_id', '=', False)]
+
+        base_domain = company_domain + [
+            ('quantity', '>', 0),
+            ('location_id.usage', '=', 'internal'),
+        ]
+
+        Quant = self.env['stock.quant']
+        matched_quants = Quant.browse()
+        chunk_size = 1000
+        for i in range(0, len(imeis), chunk_size):
+            chunk = imeis[i:i + chunk_size]
+            # Split into two single-column IN searches so PostgreSQL uses the
+            # B-tree index on each column cleanly without an OR scan.
+            matched_quants |= Quant.search(base_domain + [('imei', 'in', chunk)])
+            matched_quants |= Quant.search(base_domain + [('imei2', 'in', chunk)])
+
+        if not matched_quants:
+            return None
+
+        rows = matched_quants.read(['company_id', 'imei', 'imei2', 'lot_id'], load=None)
+        lot_ids = list({row['lot_id'] for row in rows if row['lot_id']})
+        lot_name_by_id = {}
+        if lot_ids:
+            for lot_row in self.env['stock.lot'].sudo().browse(lot_ids).read(['name'], load=None):
+                lot_name_by_id[lot_row['id']] = lot_row['name']
+
+        by_company_imei = defaultdict(list)
+        for row in rows:
+            cid = row['company_id'] or False
+            q_lot_id = row['lot_id'] or False
+            q_lot_name = lot_name_by_id.get(q_lot_id) if q_lot_id else False
+            entry = (row['id'], q_lot_id, q_lot_name)
+            if row['imei']:
+                by_company_imei[(cid, row['imei'])].append(entry)
+            if row['imei2'] and row['imei2'] != row['imei']:
+                by_company_imei[(cid, row['imei2'])].append(entry)
+
+        for record, imei_val in pending_checks:
+            cid = record.company_id.id or False
+            candidates = by_company_imei.get((cid, imei_val))
+            if not candidates:
+                continue
+            rec_id = record.id
+            rec_lot_id = record.lot_id.id if record.lot_id else False
+            rec_lot_name = record.lot_id.name if record.lot_id and record.lot_id.name else False
+            for q_id, q_lot_id, q_lot_name in candidates:
+                if q_id == rec_id:
+                    continue
+                if rec_lot_id and q_lot_id == rec_lot_id:
+                    continue
+                if rec_lot_name and q_lot_name == rec_lot_name:
+                    continue
+                return record, imei_val
+        return None
+
+    def _check_all_validations(self):
+        if len(self) > 1:
+            self.fetch([
+                'location_id', 'inventory_quantity_set', 'inventory_quantity',
+                'quantity', 'product_id', 'lot_id', 'imei', 'imei2', 'company_id',
+            ])
+
+        pending_checks = []
         for record in self:
             if record.location_id.usage not in ('internal', 'transit'):
                 continue
@@ -158,9 +270,10 @@ class StockQuantInherit(models.Model):
             if record.quantity <= 0 and not getattr(record, 'inventory_quantity_set', False):
                 continue
 
-            is_mobile = record.product_id.product_tmpl_id.is_mobile_category_selected
-            is_dual_sim = record.product_id.product_tmpl_id.is_dual_sim
-            tracking = record.product_id.product_tmpl_id.tracking
+            tmpl = record.product_id.product_tmpl_id
+            is_mobile = tmpl.is_mobile_category_selected
+            is_dual_sim = tmpl.is_dual_sim
+            tracking = tmpl.tracking
 
             if tracking != 'none' and not record.lot_id.id:
                 raise ValidationError(_('Please enter serial number.'))
@@ -186,71 +299,25 @@ class StockQuantInherit(models.Model):
                     raise ValidationError(_('IMEI number must be a 15-digit number.'))
 
             if is_dual_sim:
-
-                # check if brand is samsung or oneplus, as these two brands have imei1 and imei2 field's same value 
-                brand_record = record.product_id.product_tmpl_id.brand_id
+                # check if brand is samsung or oneplus, as these two brands have imei1 and imei2 field's same value
+                brand_record = tmpl.brand_id
                 brand_name = brand_record.name if brand_record else ''
-                is_brand_samsung_or_oneplus = False
-                if brand_name and (brand_name.lower() == 'samsung' or brand_name.lower() == 'oneplus'):
-                    is_brand_samsung_or_oneplus = True
+                is_brand_samsung_or_oneplus = bool(
+                    brand_name and brand_name.lower() in ('samsung', 'oneplus')
+                )
 
                 if not is_brand_samsung_or_oneplus:
                     if record.imei == record.imei2:
                         raise ValidationError(
-                            f"Both IMEI numbers must be different for product '{record.product_id.product_tmpl_id.name}'")
+                            f"Both IMEI numbers must be different for product '{tmpl.name}'")
 
-                domain_imei = [
-                    ('company_id', '=', record.company_id.id),
-                    ('id', '!=', record.id),
-                    ('quantity', '>', 0),
-                    ('location_id.usage', '=', 'internal'),
-                    '|',
-                    ('imei', '=', record.imei),
-                    ('imei2', '=', record.imei)
-                ]
-                domain_imei2 = [
-                    ('company_id', '=', record.company_id.id),
-                    ('id', '!=', record.id),
-                    ('quantity', '>', 0),
-                    ('location_id.usage', '=', 'internal'),
-                    '|',
-                    ('imei', '=', record.imei2),
-                    ('imei2', '=', record.imei2)
-                ]
-                if record.lot_id:
-                    domain_imei.append(('lot_id', '!=', record.lot_id.id))
-                    domain_imei2.append(('lot_id', '!=', record.lot_id.id))
-                if record.lot_id and record.lot_id.name:
-                    domain_imei.append(('lot_id.name', '!=', record.lot_id.name))
-                    domain_imei2.append(('lot_id.name', '!=', record.lot_id.name))
-
-                imei_results = self.env['stock.quant'].search(domain_imei)
-                imei2_results = self.env['stock.quant'].search(domain_imei2)
-
-                if len(imei_results) > 0:
-                    raise ValidationError(
-                        _('IMEI number must be unique, the IMEI number(%s) is already used in another stock item.' % record.imei))
-                if len(imei2_results) > 0:
-                    raise ValidationError(
-                        _('IMEI number must be unique, the IMEI number(%s) is already used in another stock item.' % record.imei2))
-
+                pending_checks.append((record, record.imei))
+                pending_checks.append((record, record.imei2))
             else:
-                domain_single = [
-                    ('company_id', '=', record.company_id.id),
-                    ('id', '!=', record.id),
-                    ('quantity', '>', 0),
-                    ('location_id.usage', '=', 'internal'),
-                    '|',
-                    ('imei', '=', record.imei),
-                    ('imei2', '=', record.imei)
-                ]
-                if record.lot_id:
-                    domain_single.append(('lot_id', '!=', record.lot_id.id))
-                if record.lot_id and record.lot_id.name:
-                    domain_single.append(('lot_id.name', '!=', record.lot_id.name))
+                pending_checks.append((record, record.imei))
 
-                result_items = self.env['stock.quant'].search(domain_single)
-
-                if len(result_items) > 0:
-                    raise ValidationError(
-                        _('IMEI number must be unique, the IMEI number(%s) is already used in another stock item.' % record.imei))
+        conflict = self._find_conflicting_imei_quants(pending_checks)
+        if conflict:
+            _rec, imei_val = conflict
+            raise ValidationError(
+                _('IMEI number must be unique, the IMEI number(%s) is already used in another stock item.' % imei_val))
