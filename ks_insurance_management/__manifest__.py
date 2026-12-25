@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'KS Insurance Management',
-    'version': '18.0.1.1.0',
+    'version': '18.0.1.1.1',
     'category': 'Accounting',
     'summary': 'Comprehensive Insurance Policy Management with Declarations and Reports',
     'icon': '/ks_insurance_management/static/description/icon.png',

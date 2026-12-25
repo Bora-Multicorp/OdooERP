@@ -3,6 +3,8 @@
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError
 
+from .insurance_utils import amount_to_words, compute_premium_percentage
+
 
 # ── Top-up Request ────────────────────────────────────────────────────────────────────────
 
@@ -102,9 +104,10 @@ class InsuranceTopup(models.Model):
         string='Premium % (Preview)',
         compute='_compute_new_premium_percentage',
         store=True,
-        digits=(16, 2),
+        digits=(16, 3),
         readonly=False,
-        help='Premium as a percentage of the New Sum Insured.',
+        help='Premium as a percentage of the New Sum Insured. '
+             'Formula: (Premium / New Sum Insured) × (100 / 1.18).',
     )
     state = fields.Selection([
         ('draft', 'Draft'),
@@ -162,20 +165,8 @@ class InsuranceTopup(models.Model):
     def _compute_topup_amount_words(self):
         for rec in self:
             if not rec.topup_amount_words:
-                try:
-                    from num2words import num2words
-                    if not rec.amount:
-                        rec.topup_amount_words = ''
-                        continue
-                    curr = rec.currency_id or rec.policy_id.currency_id
-                    currency_name = curr.currency_unit_label or curr.name or ''
-                    lang = 'en_IN' if curr.name == 'INR' else 'en'
-                    rec.topup_amount_words = (
-                        num2words(int(rec.amount), lang=lang).title()
-                        + (f' {currency_name} Only' if currency_name else ' Only')
-                    )
-                except Exception:
-                    rec.topup_amount_words = ''
+                curr = rec.currency_id or rec.policy_id.currency_id
+                rec.topup_amount_words = amount_to_words(rec.amount, curr)
 
     @api.depends('current_sum_insured', 'amount')
     def _compute_new_sum_insured(self):
@@ -187,9 +178,8 @@ class InsuranceTopup(models.Model):
     def _compute_new_premium_percentage(self):
         for rec in self:
             if not rec.new_premium_percentage:
-                rec.new_premium_percentage = (
-                    (rec.premium / rec.new_sum_insured * 100.0)
-                    if rec.new_sum_insured else 0.0
+                rec.new_premium_percentage = compute_premium_percentage(
+                    rec.premium, rec.new_sum_insured
                 )
 
     # ── ORM ──────────────────────────────────────────────────────────────────────────────
