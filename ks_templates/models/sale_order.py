@@ -2,7 +2,7 @@
 import re
 from odoo import api, models, fields
 from odoo.tools import formatLang
-from .bank_helpers import extract_bank_info_dict
+from .bank_helpers import extract_bank_info_dict, is_dubai_or_hk_company as _is_dubai_or_hk_company
 
 
 class SaleOrder(models.Model):
@@ -435,22 +435,8 @@ class SaleOrder(models.Model):
         return ''
 
     def is_dubai_or_hk_company(self):
-        """Return True if company country is Dubai (AE) or Hong Kong (HK)."""
-        if not self:
-            comp = self.env.company
-        else:
-            comp = self[0].company_id or self.env.company
-        country = comp.country_id or (comp.partner_id and comp.partner_id.country_id) if comp else False
-        code = (country.code or getattr(comp, 'country_code', '') or '').strip().upper() if country or comp else ''
-        name = (country.name or '').strip().lower() if country else ''
-        if code in ('AE', 'HK'):
-            return True
-        if any(k in name for k in ('dubai', 'emirates', 'hong kong', 'hongkong', 'uae')):
-            return True
-        state_name = (comp.partner_id.state_id.name or '').strip().lower() if comp and comp.partner_id and comp.partner_id.state_id else ''
-        if 'dubai' in state_name or 'hong kong' in state_name or 'hongkong' in state_name:
-            return True
-        return False
+        """Return True if company or parent branch country is Dubai (AE) or Hong Kong (HK)."""
+        return _is_dubai_or_hk_company(self)
 
     is_dubai_or_hongkong_company = is_dubai_or_hk_company
 
