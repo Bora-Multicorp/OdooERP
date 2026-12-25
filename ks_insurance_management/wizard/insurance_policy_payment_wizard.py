@@ -3,6 +3,8 @@
 from odoo import api, fields, models
 from odoo.exceptions import UserError
 
+from ..models.insurance_utils import amount_to_words, compute_premium_percentage
+
 
 class InsurancePolicyPaymentWizard(models.TransientModel):
     """Top-up wizard opened by the 'Top Up Addon' button on the policy form.
@@ -63,27 +65,16 @@ class InsurancePolicyPaymentWizard(models.TransientModel):
     new_premium_percentage = fields.Float(
         string='Premium % (Preview)',
         compute='_compute_new_premium_percentage',
-        digits=(16, 2),
+        digits=(16, 3),
         readonly=True,
-        help='Preview of Premium as a percentage of the New Sum Insured.',
+        help='Preview of Premium as a percentage of the New Sum Insured. '
+             'Formula: (Premium / New Sum Insured) × (100 / 1.18).',
     )
 
     @api.depends('topup_amount', 'currency_id')
     def _compute_topup_amount_words(self):
         for rec in self:
-            try:
-                from num2words import num2words
-                if not rec.topup_amount:
-                    rec.topup_amount_words = ''
-                    continue
-                currency_name = rec.currency_id.currency_unit_label or rec.currency_id.name or ''
-                lang = 'en_IN' if rec.currency_id.name == 'INR' else 'en'
-                rec.topup_amount_words = (
-                    num2words(int(rec.topup_amount), lang=lang).title()
-                    + (f' {currency_name} Only' if currency_name else ' Only')
-                )
-            except Exception:
-                rec.topup_amount_words = ''
+            rec.topup_amount_words = amount_to_words(rec.topup_amount, rec.currency_id)
 
     @api.depends('current_sum_insured', 'topup_amount')
     def _compute_new_sum_insured(self):
@@ -93,9 +84,8 @@ class InsurancePolicyPaymentWizard(models.TransientModel):
     @api.depends('premium', 'new_sum_insured', 'topup_amount', 'current_sum_insured')
     def _compute_new_premium_percentage(self):
         for rec in self:
-            rec.new_premium_percentage = (
-                (rec.premium / rec.new_sum_insured * 100.0)
-                if rec.new_sum_insured else 0.0
+            rec.new_premium_percentage = compute_premium_percentage(
+                rec.premium, rec.new_sum_insured
             )
 
     @api.model

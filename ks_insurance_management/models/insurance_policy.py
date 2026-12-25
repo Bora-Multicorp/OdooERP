@@ -8,6 +8,8 @@ from markupsafe import Markup
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError, ValidationError
 
+from .insurance_utils import amount_to_words, compute_premium_percentage
+
 _logger = logging.getLogger(__name__)
 
 
@@ -163,12 +165,20 @@ class InsurancePolicy(models.Model):
         help='Total premium amount paid for this policy, inclusive of GST. '
              'Auto-filled from the linked payment.',
     )
+    premium_words = fields.Char(
+        string='Premium (in Words)',
+        compute='_compute_premium_words',
+        store=True,
+        help='Premium (Incl. GST) converted to English words '
+             'for use in official letters and certificates.',
+    )
     premium_percentage = fields.Float(
         string='Premium %',
         compute='_compute_premium_pct',
         store=True,
+        digits=(16, 3),
         help='Premium as a percentage of the original Sum Insured. '
-             'Formula: (Premium / Sum Insured) × 100. Used in insurance reports.',
+             'Formula: (Premium / Sum Insured) × (100 / 1.18). Used in insurance reports.',
     )
 
     # ── Balance sum insured (computed, Fire & Burglary only) ─────────────────────────────
@@ -1023,27 +1033,19 @@ class InsurancePolicy(models.Model):
     @api.depends('initial_sum_insured', 'currency_id')
     def _compute_sum_insured_words(self):
         for rec in self:
-            try:
-                from num2words import num2words
-                if not rec.initial_sum_insured:
-                    rec.sum_insured_words = ''
-                    continue
-                currency_name = rec.currency_id.currency_unit_label or rec.currency_id.name or ''
-                # Use Indian-format words for INR, standard English for all other currencies
-                lang = 'en_IN' if rec.currency_id.name == 'INR' else 'en'
-                rec.sum_insured_words = (
-                    num2words(int(rec.initial_sum_insured), lang=lang).title()
-                    + (f' {currency_name} Only' if currency_name else ' Only')
-                )
-            except Exception:
-                rec.sum_insured_words = ''
+            rec.sum_insured_words = amount_to_words(rec.initial_sum_insured, rec.currency_id)
+
+    @api.depends('premium', 'currency_id')
+    def _compute_premium_words(self):
+        for rec in self:
+            rec.premium_words = amount_to_words(rec.premium, rec.currency_id)
 
     @api.depends('premium', 'initial_sum_insured')
     def _compute_premium_pct(self):
         for rec in self:
-            rec.premium_percentage = (
-                rec.premium / rec.initial_sum_insured * 100
-            ) if rec.initial_sum_insured else 0.0
+            rec.premium_percentage = compute_premium_percentage(
+                rec.premium, rec.initial_sum_insured
+            )
 
     @api.depends('payment_ids.amount')
     def _compute_total_premium(self):

@@ -100,6 +100,7 @@
                      readonly="state != 'draft'"/>
               <field name="sum_insured_words" readonly="1"/>
               <field name="premium" required="1" readonly="state != 'draft'"/>
+              <field name="premium_words" readonly="1"/>
               <field name="premium_percentage" readonly="1"/>
               <field name="sum_insured" readonly="1"
                      invisible="not is_marine"
@@ -533,7 +534,10 @@
             </group>
             <group string="Renewal Parameters">
               <field name="renewal_premium" widget="monetary" options="{'currency_field': 'currency_id'}"/>
+              <field name="renewal_premium_words" readonly="1"/>
               <field name="new_sum_insured" widget="monetary" options="{'currency_field': 'currency_id'}"/>
+              <field name="new_sum_insured_words" readonly="1"/>
+              <field name="premium_percentage" readonly="1"/>
               <field name="new_start_date"/>
               <field name="new_expiry_date" invisible="1"/>
             </group>

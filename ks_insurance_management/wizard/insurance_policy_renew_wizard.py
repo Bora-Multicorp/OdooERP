@@ -4,6 +4,8 @@ from datetime import timedelta
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError
 
+from ..models.insurance_utils import amount_to_words, compute_premium_percentage
+
 
 class InsurancePolicyRenewWizard(models.TransientModel):
     _name = 'insurance.policy.renew.wizard'
@@ -43,6 +45,11 @@ class InsurancePolicyRenewWizard(models.TransientModel):
         required=True,
         help='Premium amount inclusive of GST for the renewed period.',
     )
+    renewal_premium_words = fields.Char(
+        string='Renewal Premium (in Words)',
+        compute='_compute_renewal_premium_words',
+        readonly=True,
+    )
     new_start_date = fields.Date(
         string='New Start Date',
         required=True,
@@ -58,6 +65,19 @@ class InsurancePolicyRenewWizard(models.TransientModel):
         required=True,
         help='Sum insured coverage limit for the renewed period.',
     )
+    new_sum_insured_words = fields.Char(
+        string='Sum Insured (in Words)',
+        compute='_compute_new_sum_insured_words',
+        readonly=True,
+    )
+    premium_percentage = fields.Float(
+        string='Premium %',
+        compute='_compute_premium_percentage',
+        digits=(16, 3),
+        readonly=True,
+        help='Preview of Renewal Premium as a percentage of Sum Insured. '
+             'Formula: (Renewal Premium / Sum Insured) × (100 / 1.18).',
+    )
     journal_id = fields.Many2one(
         'account.journal',
         string='Payment Journal',
@@ -66,6 +86,23 @@ class InsurancePolicyRenewWizard(models.TransientModel):
         help='Bank or Cash journal for the renewal payment.',
     )
     notes = fields.Text(string='Renewal Notes')
+
+    @api.depends('renewal_premium', 'currency_id')
+    def _compute_renewal_premium_words(self):
+        for rec in self:
+            rec.renewal_premium_words = amount_to_words(rec.renewal_premium, rec.currency_id)
+
+    @api.depends('new_sum_insured', 'currency_id')
+    def _compute_new_sum_insured_words(self):
+        for rec in self:
+            rec.new_sum_insured_words = amount_to_words(rec.new_sum_insured, rec.currency_id)
+
+    @api.depends('renewal_premium', 'new_sum_insured')
+    def _compute_premium_percentage(self):
+        for rec in self:
+            rec.premium_percentage = compute_premium_percentage(
+                rec.renewal_premium, rec.new_sum_insured
+            )
 
     @api.model
     def default_get(self, fields_list):
