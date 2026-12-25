@@ -149,7 +149,7 @@ class InsuranceReportWizard(models.TransientModel):
         cell_fmt = wb.add_format({'border': 1, 'valign': 'vcenter'})
         center_fmt = wb.add_format({'border': 1, 'align': 'center', 'valign': 'vcenter'})
         num_fmt = wb.add_format({'border': 1, 'num_format': '#,##0.00', 'valign': 'vcenter'})
-        pct_fmt = wb.add_format({'border': 1, 'num_format': '0.00"%"', 'valign': 'vcenter', 'align': 'center'})
+        pct_fmt = wb.add_format({'border': 1, 'num_format': '0.000"%"', 'valign': 'vcenter', 'align': 'center'})
         active_fmt = wb.add_format({'border': 1, 'align': 'center', 'valign': 'vcenter',
                                     'font_color': '#1A7431', 'bold': True})
         expired_fmt = wb.add_format({'border': 1, 'align': 'center', 'valign': 'vcenter',
