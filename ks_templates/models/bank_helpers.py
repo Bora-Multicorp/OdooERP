@@ -110,40 +110,34 @@ def migrate_ks_bank_id_to_partner_bank(cr, table_name):
     )
 
 
-_DUBAI_HK_COUNTRY_CODES = ('AE', 'HK')
-_DUBAI_HK_COUNTRY_KEYWORDS = ('dubai', 'emirates', 'hong kong', 'hongkong', 'uae')
-_DUBAI_HK_LOCALITY_KEYWORDS = ('dubai', 'hong kong', 'hongkong')
-
-
-def _is_dubai_or_hk_location(country, state, city, extra_code=''):
-    """Return True if the given country, state, or city matches Dubai (AE) or Hong Kong (HK)."""
-    code = ((country.code if country else '') or extra_code or '').strip().upper()
-    if code in _DUBAI_HK_COUNTRY_CODES:
-        return True
-    if country:
-        name = (country.with_context(lang='en_US').name or country.name or '').strip().lower()
-        if any(k in name for k in _DUBAI_HK_COUNTRY_KEYWORDS):
-            return True
-    if state:
-        state_name = (state.with_context(lang='en_US').name or state.name or '').strip().lower()
-        if any(k in state_name for k in _DUBAI_HK_LOCALITY_KEYWORDS):
-            return True
-    city_name = (city or '').strip().lower()
-    return any(k in city_name for k in _DUBAI_HK_LOCALITY_KEYWORDS)
-
-
 def is_dubai_or_hk_company(record):
     """Return True if the record's company (or ancestor branch parent) is in Dubai (AE) or Hong Kong (HK)."""
     comp = ((record[:1].company_id if record else False) or record.env.company).sudo()
     visited = set()
+    country_keywords = ('dubai', 'emirates', 'hong kong', 'hongkong', 'uae')
+    locality_keywords = ('dubai', 'hong kong', 'hongkong')
 
     while comp and comp.id not in visited:
         visited.add(comp.id)
         partner = comp.partner_id.sudo() if comp.partner_id else False
         country = comp.country_id or (partner and partner.country_id)
+        code = ((country.code if country else '') or getattr(comp, 'country_code', '') or '').strip().upper()
+        if code in ('AE', 'HK'):
+            return True
+        if country:
+            name = (country.with_context(lang='en_US').name or country.name or '').strip().lower()
+            if any(k in name for k in country_keywords):
+                return True
+
         state = partner.state_id.sudo() if (partner and partner.state_id) else getattr(comp, 'state_id', False)
+        if state:
+            state_name = (state.with_context(lang='en_US').name or state.name or '').strip().lower()
+            if any(k in state_name for k in locality_keywords):
+                return True
+
         city = (partner.city if partner else '') or getattr(comp, 'city', '') or ''
-        if _is_dubai_or_hk_location(country, state, city, extra_code=getattr(comp, 'country_code', '')):
+        city_name = city.strip().lower()
+        if any(k in city_name for k in locality_keywords):
             return True
 
         # Respect an explicit non-Dubai/non-HK country on the branch itself.
@@ -151,31 +145,6 @@ def is_dubai_or_hk_company(record):
             return False
 
         comp = comp.parent_id.sudo() if comp.parent_id else False
-    return False
-
-
-def is_dubai_or_hk_customer(record):
-    """Return True if the record's customer/invoice/shipping partner is in Dubai (AE) or Hong Kong (HK)."""
-    if not record:
-        return False
-    rec = record[:1].sudo()
-    partners = []
-    for attr in ('partner_id', 'partner_invoice_id', 'partner_shipping_id'):
-        p = getattr(rec, attr, False)
-        if p:
-            partners.append(p)
-    if rec.partner_id:
-        for attr in ('commercial_partner_id', 'parent_id'):
-            p = getattr(rec.partner_id, attr, False)
-            if p:
-                partners.append(p)
-    seen = set()
-    for partner in partners:
-        if partner.id in seen:
-            continue
-        seen.add(partner.id)
-        if _is_dubai_or_hk_location(partner.country_id, partner.state_id, partner.city):
-            return True
     return False
 
 

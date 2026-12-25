@@ -36,7 +36,7 @@
         <t t-call="web.html_container">
             <t t-foreach="docs" t-as="doc">
                 <t t-set="doc" t-value="doc.with_context(lang=doc.partner_id.lang)"/>
-                <t t-set="is_dubai_hk" t-value="doc.is_dubai_or_hk_proforma()"/>
+                <t t-set="is_dubai_hk" t-value="doc.is_dubai_or_hk_company()"/>
 
                 <style>
                     @page {

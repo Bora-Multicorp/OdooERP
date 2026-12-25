@@ -2,11 +2,7 @@
 import re
 from odoo import api, models, fields
 from odoo.tools import formatLang
-from .bank_helpers import (
-    extract_bank_info_dict,
-    is_dubai_or_hk_company as _is_dubai_or_hk_company,
-    is_dubai_or_hk_customer as _is_dubai_or_hk_customer,
-)
+from .bank_helpers import extract_bank_info_dict, is_dubai_or_hk_company as _is_dubai_or_hk_company
 
 
 class SaleOrder(models.Model):
@@ -443,14 +439,6 @@ class SaleOrder(models.Model):
         return _is_dubai_or_hk_company(self)
 
     is_dubai_or_hongkong_company = is_dubai_or_hk_company
-
-    def is_dubai_or_hk_customer(self):
-        """Return True if customer or shipping partner is in Dubai (AE) or Hong Kong (HK)."""
-        return _is_dubai_or_hk_customer(self)
-
-    def is_dubai_or_hk_proforma(self):
-        """Return True if company/branch or customer is in Dubai (AE) or Hong Kong (HK)."""
-        return self.is_dubai_or_hk_company() or self.is_dubai_or_hk_customer()
 
     def get_line_description(self, line):
         """Return the line description showing part_code in square brackets instead
