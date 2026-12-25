@@ -110,44 +110,6 @@ def migrate_ks_bank_id_to_partner_bank(cr, table_name):
     )
 
 
-def is_dubai_or_hk_company(record):
-    """Return True if the record's company (or ancestor branch parent) is in Dubai (AE) or Hong Kong (HK)."""
-    comp = ((record[:1].company_id if record else False) or record.env.company).sudo()
-    visited = set()
-    country_keywords = ('dubai', 'emirates', 'hong kong', 'hongkong', 'uae')
-    locality_keywords = ('dubai', 'hong kong', 'hongkong')
-
-    while comp and comp.id not in visited:
-        visited.add(comp.id)
-        partner = comp.partner_id.sudo() if comp.partner_id else False
-        country = comp.country_id or (partner and partner.country_id)
-        code = ((country.code if country else '') or getattr(comp, 'country_code', '') or '').strip().upper()
-        if code in ('AE', 'HK'):
-            return True
-        if country:
-            name = (country.with_context(lang='en_US').name or country.name or '').strip().lower()
-            if any(k in name for k in country_keywords):
-                return True
-
-        state = partner.state_id.sudo() if (partner and partner.state_id) else getattr(comp, 'state_id', False)
-        if state:
-            state_name = (state.with_context(lang='en_US').name or state.name or '').strip().lower()
-            if any(k in state_name for k in locality_keywords):
-                return True
-
-        city = (partner.city if partner else '') or getattr(comp, 'city', '') or ''
-        city_name = city.strip().lower()
-        if any(k in city_name for k in locality_keywords):
-            return True
-
-        # Respect an explicit non-Dubai/non-HK country on the branch itself.
-        if country:
-            return False
-
-        comp = comp.parent_id.sudo() if comp.parent_id else False
-    return False
-
-
 def is_export_customer(record):
     """Return True if customer is outside the company country (or non-IN if unset)."""
     cust_country = False
