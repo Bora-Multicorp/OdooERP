@@ -429,16 +429,38 @@ class TestSaleOrder(KsTemplatesCommon):
         })
         self.assertTrue(so_hk_branch.with_user(branch_user).is_dubai_or_hk_company())
 
-        # Render QWeb HTML for HK company, HK branch, and India company
+        # Render QWeb HTML for HK company, HK branch, India company + HK customer, and India company
+        hk_customer = self.env['res.partner'].create({
+            'name': 'Bora Electronics HK Co. Limited',
+            'country_id': country_hk.id if country_hk else False,
+            'city': 'Hong Kong',
+        })
+        so_in_to_hk = self.env['sale.order'].with_company(self.company).create({
+            'partner_id': hk_customer.id,
+            'company_id': self.company.id,
+            'order_line': [(0, 0, {
+                'product_id': self.product.id,
+                'product_uom_qty': 1.0,
+                'price_unit': 1.0,
+            })],
+        })
+        self.assertFalse(so_in_to_hk.is_dubai_or_hk_company())
+        self.assertTrue(so_in_to_hk.is_dubai_or_hk_customer())
+        self.assertTrue(so_in_to_hk.is_dubai_or_hk_proforma())
+        self.assertFalse(so_in.is_dubai_or_hk_proforma())
+
         qweb = self.env['ir.qweb']
         html_hk = qweb._render('ks_templates.report_saleorder_dubai', {'docs': so_hk})
         html_hk_branch = qweb._render('ks_templates.report_saleorder_dubai', {'docs': so_hk_branch})
+        html_in_to_hk = qweb._render('ks_templates.report_saleorder_dubai', {'docs': so_in_to_hk})
         html_in = qweb._render('ks_templates.report_saleorder_dubai', {'docs': so_in})
 
         self.assertNotIn('HSN/SAC', html_hk)
         self.assertNotIn('Rate (Incl. Tax)', html_hk)
         self.assertNotIn('HSN/SAC', html_hk_branch)
         self.assertNotIn('Rate (Incl. Tax)', html_hk_branch)
+        self.assertNotIn('HSN/SAC', html_in_to_hk)
+        self.assertNotIn('Rate (Incl. Tax)', html_in_to_hk)
         self.assertIn('HSN/SAC', html_in)
         self.assertIn('Rate (Incl. Tax)', html_in)
 
