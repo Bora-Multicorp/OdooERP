@@ -75,6 +75,7 @@ class TestInsurancePremiumCalculation(TransactionCase):
             'initial_sum_insured': 5000000.0,
             'premium': 7856.0,
             'state': 'expired',
+            'start_date': date.today() - timedelta(days=365),
             'expiry_date': date.today() - timedelta(days=1),
         })
         wizard = self.env['insurance.policy.renew.wizard'].with_context(
