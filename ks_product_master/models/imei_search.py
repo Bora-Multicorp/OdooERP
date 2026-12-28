@@ -24,7 +24,7 @@ class StockPickingInherit(models.Model):
 
     # Use trigram (GIN) instead of B-tree: a picking can hold hundreds of IMEIs,
     # exceeding PostgreSQL's 2704-byte B-tree entry limit and failing ILIKE searches.
-    imei_search = fields.Char("IMEI Search", compute="_compute_imei_search", store=True, index='trigram', tracking=True)
+    imei_search = fields.Char("IMEI Search", compute="_compute_imei_search", store=True, index='trigram')
 
     def init(self):
         super().init()
@@ -32,18 +32,25 @@ class StockPickingInherit(models.Model):
 
     @api.depends('move_line_ids.imei', 'move_line_ids.imei2', 'move_line_ids.lot_id')
     def _compute_imei_search(self):
-        all_lot_ids = list(dict.fromkeys(self.mapped('move_line_ids.lot_id').ids))
+        # Only look up quants for lot_ids on lines that do not already carry imei/imei2
+        missing_lot_ids = list(dict.fromkeys(
+            ml.lot_id.id
+            for ml in self.mapped('move_line_ids')
+            if ml.lot_id and not ml.imei and not ml.imei2
+        ))
         quants_by_lot = {}
-        if all_lot_ids:
-            quants = self.env['stock.quant'].search([('lot_id', 'in', all_lot_ids)])
-            for row in quants.read(['lot_id', 'imei', 'imei2'], load=None):
-                lid = row['lot_id']
-                if lid:
-                    bucket = quants_by_lot.setdefault(lid, set())
-                    if row['imei']:
-                        bucket.add(row['imei'])
-                    if row['imei2']:
-                        bucket.add(row['imei2'])
+        if missing_lot_ids:
+            chunk_size = 1000
+            for i in range(0, len(missing_lot_ids), chunk_size):
+                quants = self.env['stock.quant'].search([('lot_id', 'in', missing_lot_ids[i:i + chunk_size])])
+                for row in quants.read(['lot_id', 'imei', 'imei2'], load=None):
+                    lid = row['lot_id']
+                    if lid:
+                        bucket = quants_by_lot.setdefault(lid, set())
+                        if row['imei']:
+                            bucket.add(row['imei'])
+                        if row['imei2']:
+                            bucket.add(row['imei2'])
 
         for picking in self:
             imeis = set()
@@ -52,7 +59,7 @@ class StockPickingInherit(models.Model):
                     imeis.add(ml.imei)
                 if ml.imei2:
                     imeis.add(ml.imei2)
-                if ml.lot_id and ml.lot_id.id in quants_by_lot:
+                if not ml.imei and not ml.imei2 and ml.lot_id and ml.lot_id.id in quants_by_lot:
                     imeis.update(quants_by_lot[ml.lot_id.id])
             picking.imei_search = ','.join(sorted(imeis))
 
@@ -60,7 +67,7 @@ class StockPickingInherit(models.Model):
 class StockQuantInherit(models.Model):
     _inherit = 'stock.quant'
 
-    imei_search = fields.Char("IMEI Search", compute="_compute_imei_search", store=True, index='trigram', tracking=True)
+    imei_search = fields.Char("IMEI Search", compute="_compute_imei_search", store=True, index='trigram')
 
     def init(self):
         super().init()

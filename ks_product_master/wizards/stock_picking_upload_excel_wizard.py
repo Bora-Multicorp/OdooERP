@@ -1111,9 +1111,11 @@ class StockPickingUploadExcelWizard(models.TransientModel):
             if move.picking_type_id and move.picking_type_id.use_existing_lots and not is_outgoing:
                 move._create_lot_ids_from_move_line_vals(vals_to_create, product.id, move.company_id.id)
 
-            # Create the new move lines
-            for vals in vals_to_create:
-                MoveLine.create(vals)
+            # Create the new move lines in batches
+            if vals_to_create:
+                chunk_size = 2000
+                for i in range(0, len(vals_to_create), chunk_size):
+                    MoveLine.create(vals_to_create[i:i + chunk_size])
 
             # Update move-level country if not yet set
             if move_rows and move_rows[0]["resolved_country"] and not move.made_in_country_id:
