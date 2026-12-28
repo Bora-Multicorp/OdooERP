@@ -121,7 +121,7 @@ class StockQuantInherit(models.Model):
         # recursive self.sudo().create(vals) calls during inventory_mode import/creation.
         cached_ml = (
             self.env.context.get('_quant_ml_cache')
-            if (is_inventory_mode and not has_inventory_qty)
+            if (not has_inventory_qty and '_quant_ml_cache' in self.env.context)
             else None
         )
         ml_by_lot = dict(cached_ml) if cached_ml is not None else {}
@@ -153,6 +153,12 @@ class StockQuantInherit(models.Model):
                         vals['specs_made'] = move_data['specs_made']
                     if move_data['made_country']:
                         vals['made_country'] = move_data['made_country']
+
+        # Update mutable context cache if provided by _action_done()
+        if cached_ml is not None:
+            for lid in lot_ids:
+                if lid in ml_by_lot and lid not in cached_ml:
+                    cached_ml[lid] = ml_by_lot[lid]
 
         target = (
             self.with_context(_quant_ml_cache=ml_by_lot)
