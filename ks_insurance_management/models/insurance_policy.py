@@ -847,20 +847,114 @@ class InsurancePolicy(models.Model):
 
     @api.depends('initial_sum_insured', 'warehouse_id', 'is_marine', 'state', 'start_date')
     def _compute_sum_insured(self):
-        same_premises_cache = {}
-        shipped_cache = {}
-        for rec in self:
-            if rec.is_marine and rec.warehouse_id and rec.state == 'active':
-                cache_key = (rec.warehouse_id.id, rec.start_date)
-                if cache_key not in shipped_cache:
-                    shipped_cache[cache_key] = rec._get_marine_shipped_total(
-                        rec.warehouse_id,
-                        rec.start_date,
-                        same_premises_cache=same_premises_cache,
+        marine_policies = self.filtered(lambda r: r.is_marine and r.warehouse_id and r.state == 'active')
+        for rec in (self - marine_policies):
+            rec.sum_insured = rec.initial_sum_insured
+        if not marine_policies:
+            return
+
+        unique_reqs = {}
+        for rec in marine_policies:
+            key = (rec.warehouse_id.id, rec.start_date)
+            if key not in unique_reqs:
+                unique_reqs[key] = len(unique_reqs)
+
+        warehouses = marine_policies.mapped('warehouse_id').sudo()
+        same_premises_by_wh = self._get_warehouse_child_location_map(
+            warehouses, loc_field='view_location_id'
+        )
+
+        req_idxs, req_wh_ids, req_start_dts = [], [], []
+        for (wh_id, start_date), idx in unique_reqs.items():
+            req_idxs.append(idx)
+            req_wh_ids.append(wh_id)
+            req_start_dts.append(fields.Datetime.to_datetime(start_date) if start_date else None)
+
+        excl_wh_ids, excl_loc_ids = [], []
+        for wh_id, loc_ids in same_premises_by_wh.items():
+            for lid in loc_ids:
+                excl_wh_ids.append(wh_id)
+                excl_loc_ids.append(lid)
+
+        self.env.cr.execute(
+            """
+            WITH reqs (req_idx, wh_id, start_dt) AS (
+                SELECT * FROM UNNEST(%s::int[], %s::int[], %s::timestamp[])
+            ),
+            excl (wh_id, loc_id) AS (
+                SELECT * FROM UNNEST(%s::int[], %s::int[])
+            )
+            SELECT reqs.req_idx, sm.product_id, SUM(sm.quantity)
+            FROM reqs
+            JOIN stock_picking_type spt
+              ON spt.warehouse_id = reqs.wh_id
+             AND spt.code = 'outgoing'
+            JOIN stock_picking sp
+              ON sp.picking_type_id = spt.id
+             AND sp.state = 'done'
+             AND (reqs.start_dt IS NULL OR sp.date_done >= reqs.start_dt)
+            JOIN stock_move sm
+              ON sm.picking_id = sp.id
+             AND sm.state = 'done'
+            WHERE sm.product_id IS NOT NULL
+              AND sm.quantity != 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM excl
+                  WHERE excl.wh_id = reqs.wh_id
+                    AND excl.loc_id = sp.location_dest_id
+              )
+            GROUP BY reqs.req_idx, sm.product_id
+            """,
+            (req_idxs, req_wh_ids, req_start_dts, excl_wh_ids, excl_loc_ids),
+        )
+        rows = self.env.cr.fetchall()
+
+        shipped_by_req = {}
+        if rows:
+            prod_ids = list({r[1] for r in rows})
+            products = self.env['product.product'].sudo().browse(prod_ids)
+            products.fetch(['standard_price'])
+            price_by_pid = {p.id: (p.standard_price or 0.0) for p in products}
+            for req_idx, pid, qty in rows:
+                if qty:
+                    shipped_by_req[req_idx] = shipped_by_req.get(req_idx, 0.0) + (
+                        qty * price_by_pid.get(pid, 0.0)
                     )
-                rec.sum_insured = max(rec.initial_sum_insured - shipped_cache[cache_key], 0.0)
+
+        for rec in marine_policies:
+            idx = unique_reqs[(rec.warehouse_id.id, rec.start_date)]
+            total_shipped = shipped_by_req.get(idx, 0.0)
+            rec.sum_insured = max(rec.initial_sum_insured - total_shipped, 0.0)
+
+    def _get_warehouse_child_location_map(self, warehouses, loc_field='lot_stock_id'):
+        """Return {wh.id: [child_location_ids]} for `warehouses` in 1 batch query."""
+        StockLocation = self.env['stock.location'].sudo()
+        root_loc_by_wh = {}
+        root_ids = set()
+        for wh in warehouses:
+            loc = getattr(wh, loc_field, False)
+            if loc:
+                root_loc_by_wh[wh.id] = loc.id
+                root_ids.add(loc.id)
+        if not root_ids:
+            return {}
+
+        all_locs = StockLocation.search_read(
+            [('id', 'child_of', list(root_ids))],
+            ['id', 'parent_path'],
+        )
+        path_by_id = {row['id']: row.get('parent_path') or '' for row in all_locs}
+        result = {}
+        for wh_id, root_id in root_loc_by_wh.items():
+            root_path = path_by_id.get(root_id, '')
+            if root_path:
+                result[wh_id] = [
+                    row['id'] for row in all_locs
+                    if (row.get('parent_path') or '').startswith(root_path)
+                ]
             else:
-                rec.sum_insured = rec.initial_sum_insured
+                result[wh_id] = StockLocation.search([('id', 'child_of', root_id)]).ids
+        return result
 
     def _get_marine_shipped_total(self, warehouse, start_date, same_premises_cache=None):
         """Return total standard_price value of goods shipped out of `warehouse` since `start_date`."""
@@ -876,30 +970,35 @@ class InsurancePolicy(models.Model):
                 if same_premises_cache is not None:
                     same_premises_cache[view_loc.id] = same_premises_ids
 
-        move_domain = [
-            ('state', '=', 'done'),
-            ('picking_id.picking_type_id.warehouse_id', '=', warehouse.id),
-            ('picking_id.picking_type_code', '=', 'outgoing'),
-            ('picking_id.state', '=', 'done'),
-        ]
-        if start_date:
-            move_domain.append(('picking_id.date_done', '>=', fields.Datetime.to_datetime(start_date)))
-        if same_premises_ids:
-            move_domain.append(('picking_id.location_dest_id', 'not in', same_premises_ids))
-
-        grouped = self.env['stock.move'].sudo()._read_group(
-            move_domain,
-            ['product_id'],
-            ['quantity:sum'],
+        start_dt = fields.Datetime.to_datetime(start_date) if start_date else None
+        self.env.cr.execute(
+            """
+            SELECT sm.product_id, SUM(sm.quantity)
+            FROM stock_picking_type spt
+            JOIN stock_picking sp
+              ON sp.picking_type_id = spt.id
+             AND sp.state = 'done'
+             AND (%s::timestamp IS NULL OR sp.date_done >= %s::timestamp)
+            JOIN stock_move sm
+              ON sm.picking_id = sp.id
+             AND sm.state = 'done'
+            WHERE spt.warehouse_id = %s
+              AND spt.code = 'outgoing'
+              AND sm.product_id IS NOT NULL
+              AND sm.quantity != 0
+              AND NOT (sp.location_dest_id = ANY(%s::int[]))
+            GROUP BY sm.product_id
+            """,
+            (start_dt, start_dt, warehouse.id, same_premises_ids),
         )
-        product_ids = [prod.id for prod, qty in grouped if prod and qty]
-        if not product_ids:
+        rows = self.env.cr.fetchall()
+        if not rows:
             return 0.0
 
-        products = self.env['product.product'].sudo().browse(product_ids)
+        products = self.env['product.product'].sudo().browse([r[0] for r in rows])
         products.fetch(['standard_price'])
-        price_by_pid = {p.id: p.standard_price for p in products}
-        return sum(qty * price_by_pid.get(prod.id, 0.0) for prod, qty in grouped if prod and qty)
+        price_by_pid = {p.id: (p.standard_price or 0.0) for p in products}
+        return sum(qty * price_by_pid.get(pid, 0.0) for pid, qty in rows if qty)
 
     def _get_marine_remaining(self):
         """
@@ -967,17 +1066,126 @@ class InsurancePolicy(models.Model):
         if not fb_policies:
             return
 
-        shared_cache = {}
-        inv_cache = {}
+        # Resolve warehouses for all F&B policies in batch
+        fallback_company_ids = {
+            rec.company_id.id
+            for rec in fb_policies
+            if not (
+                (rec.policy_type == 'individual' and rec.warehouse_id)
+                or (rec.policy_type == 'floater' and rec.floater_location_ids)
+            )
+        }
+        whs_by_company = {}
+        if fallback_company_ids:
+            for wh in self.env['stock.warehouse'].sudo().search(
+                [('company_id', 'in', list(fallback_company_ids))]
+            ):
+                whs_by_company.setdefault(wh.company_id.id, self.env['stock.warehouse'].sudo())
+                whs_by_company[wh.company_id.id] |= wh
+
+        policy_whs = {}
+        all_warehouses = self.env['stock.warehouse'].sudo()
         for rec in fb_policies:
-            warehouses = rec._get_fb_warehouses()
-            inv_key = (tuple(warehouses.ids), rec.company_id.id, rec.currency_id.id)
-            if inv_key not in inv_cache:
-                inv_cache[inv_key] = rec._compute_warehouses_inventory_value(
-                    warehouses,
-                    shared_cache=shared_cache,
+            if rec.policy_type == 'individual' and rec.warehouse_id:
+                whs = rec.warehouse_id.sudo()
+            elif rec.policy_type == 'floater' and rec.floater_location_ids:
+                whs = rec.floater_location_ids.sudo()
+            else:
+                whs = whs_by_company.get(rec.company_id.id, self.env['stock.warehouse'].sudo())
+            policy_whs[rec.id] = whs
+            all_warehouses |= whs
+
+        has_value_field = 'value' in self.env['stock.quant']._fields
+        if not has_value_field:
+            shared_cache = {}
+            inv_cache = {}
+            for rec in fb_policies:
+                whs = policy_whs[rec.id]
+                inv_key = (tuple(whs.ids), rec.company_id.id, rec.currency_id.id)
+                if inv_key not in inv_cache:
+                    inv_cache[inv_key] = rec._compute_warehouses_inventory_value(
+                        whs, shared_cache=shared_cache
+                    )
+                rec.balance_sum_insured = max(rec.initial_sum_insured - inv_cache[inv_key], 0.0)
+            return
+
+        # Batch SQL path: resolve child locations for all warehouses in 1 query
+        wh_loc_map = self._get_warehouse_child_location_map(all_warehouses, loc_field='lot_stock_id')
+
+        # Split policies into disjoint-warehouse policies (batchable per warehouse) vs overlapping
+        disjoint_whs = self.env['stock.warehouse'].sudo()
+        overlapping_policies = self.env['insurance.policy']
+        disjoint_policies = self.env['insurance.policy']
+        for rec in fb_policies:
+            whs = policy_whs[rec.id]
+            seen = set()
+            overlap = False
+            for wh in whs:
+                lids = wh_loc_map.get(wh.id, ())
+                if seen.intersection(lids):
+                    overlap = True
+                    break
+                seen.update(lids)
+            if overlap:
+                overlapping_policies |= rec
+            else:
+                disjoint_policies |= rec
+                disjoint_whs |= whs
+
+        # Evaluate all disjoint warehouses in ONE SQL query + ONE batch GST pass
+        wh_total_cache = {}  # (wh.id, policy_company_id) -> wh_total in wh_currency
+        if disjoint_whs:
+            wh_base_map = self._query_warehouses_base_values_sql(disjoint_whs, wh_loc_map)
+            # Group by (wh_company, fallback_policy_company) for GST
+            all_pids = list({pid for prod_map in wh_base_map.values() for pid in prod_map})
+            tax_ctx_cache = {}
+            prod_tax_ids_map = self._prefetch_product_taxes_map(all_pids) if all_pids else {}
+
+            # For a policy with fallback company == rec.company_id (only matters when wh_company has no matching tax)
+            # Cache GST total per (wh.id, rec.company_id)
+            for rec in disjoint_policies:
+                for wh in policy_whs[rec.id]:
+                    cache_key = (wh.id, rec.company_id.id)
+                    if cache_key in wh_total_cache:
+                        continue
+                    prod_map = wh_base_map.get(wh.id)
+                    if not prod_map:
+                        wh_total_cache[cache_key] = 0.0
+                        continue
+                    wh_company = wh.company_id or rec.company_id
+                    wh_currency = wh_company.currency_id or rec.currency_id
+                    wh_total_cache[cache_key] = self._sum_gst_included_values(
+                        prod_map, wh_company, wh_currency, rec.company_id,
+                        prod_tax_ids_map, tax_ctx_cache,
+                    )
+
+        today = fields.Date.context_today(self)
+        conv_cache = {}
+        for rec in disjoint_policies:
+            total_inv = 0.0
+            for wh in policy_whs[rec.id]:
+                wh_total = wh_total_cache.get((wh.id, rec.company_id.id), 0.0)
+                if not wh_total:
+                    continue
+                wh_company = wh.company_id or rec.company_id
+                wh_currency = wh_company.currency_id or rec.currency_id
+                if rec.currency_id and wh_currency and wh_currency != rec.currency_id:
+                    ckey = (wh_currency.id, rec.currency_id.id, rec.company_id.id, wh_total)
+                    if ckey not in conv_cache:
+                        conv_cache[ckey] = wh_currency._convert(
+                            wh_total, rec.currency_id, rec.company_id, today
+                        )
+                    wh_total = conv_cache[ckey]
+                total_inv += wh_total
+            rec.balance_sum_insured = max(rec.initial_sum_insured - total_inv, 0.0)
+
+        if overlapping_policies:
+            shared_cache = {}
+            for rec in overlapping_policies:
+                total_inv = rec._compute_warehouses_inventory_value(
+                    policy_whs[rec.id], shared_cache=shared_cache
                 )
-            rec.balance_sum_insured = max(rec.initial_sum_insured - inv_cache[inv_key], 0.0)
+                rec.balance_sum_insured = max(rec.initial_sum_insured - total_inv, 0.0)
 
     def _get_fb_warehouses(self):
         """Return the stock.warehouse recordset covered by this Fire & Burglary policy."""
@@ -1104,17 +1312,266 @@ class InsurancePolicy(models.Model):
                 for lid, prod in lot_map.items():
                     lot_cost_cache[(lid, comp.id)] = price_by_pid.get(prod.id, 0.0)
 
+    def _prefetch_product_taxes_map(self, product_ids):
+        """Return {product_id: account.tax recordset} for `product_ids` in batch."""
+        if not product_ids:
+            return {}
+        Product = self.env['product.product'].sudo()
+        prods = Product.browse(product_ids)
+        prods.fetch(['supplier_taxes_id'])
+        all_taxes = prods.mapped('supplier_taxes_id')
+        if all_taxes:
+            all_taxes.fetch([
+                'company_id', 'amount_type', 'amount',
+                'price_include', 'include_base_amount', 'is_base_affected',
+                'children_tax_ids',
+            ])
+            child_taxes = all_taxes.mapped('children_tax_ids')
+            if child_taxes:
+                child_taxes.fetch([
+                    'company_id', 'amount_type', 'amount',
+                    'price_include', 'include_base_amount', 'is_base_affected',
+                ])
+        return {p.id: p.supplier_taxes_id for p in prods}
+
+    def _sum_gst_included_values(self, prod_base_map, company, currency, fallback_company,
+                                 prod_tax_ids_map, tax_ctx_cache):
+        """Compute sum of GST-included stock values for {product_id: base_value}."""
+        if not prod_base_map:
+            return 0.0
+        Product = self.env['product.product'].sudo()
+        round_fn = currency.round if currency else (lambda v: v)
+        rounding_method = company.tax_calculation_rounding_method if company else 'round_per_line'
+        total = 0.0
+
+        for pid, base_value in prod_base_map.items():
+            if base_value <= 0:
+                continue
+            all_taxes = prod_tax_ids_map.get(pid)
+            if not all_taxes:
+                total += round_fn(base_value)
+                continue
+
+            tkey = (
+                tuple(all_taxes.ids),
+                company.id if company else 0,
+                fallback_company.id if fallback_company else 0,
+                currency.id if currency else 0,
+            )
+            spec = tax_ctx_cache.get(tkey)
+            if spec is None:
+                taxes = all_taxes._filter_taxes_by_company(company)
+                if not taxes and fallback_company and fallback_company != company:
+                    taxes = all_taxes._filter_taxes_by_company(fallback_company)
+                if not taxes:
+                    spec = ('none', None)
+                else:
+                    # Expand group taxes to check if pure additive percentage GST
+                    leaf_taxes = self.env['account.tax'].sudo()
+                    is_simple = True
+                    for t in taxes:
+                        if t.amount_type == 'group':
+                            leaf_taxes |= t.children_tax_ids
+                        else:
+                            leaf_taxes |= t
+                    for t in leaf_taxes:
+                        if (
+                            t.amount_type != 'percent'
+                            or t.include_base_amount
+                            or t.is_base_affected
+                        ):
+                            is_simple = False
+                            break
+                    if is_simple and leaf_taxes:
+                        amounts = tuple(t.amount / 100.0 for t in leaf_taxes)
+                        spec = ('percent', amounts)
+                    else:
+                        spec = ('compute_all', taxes.sudo().with_context(force_price_include=False))
+                tax_ctx_cache[tkey] = spec
+
+            mode, payload = spec
+            if mode == 'none':
+                total += round_fn(base_value)
+            elif mode == 'percent':
+                if rounding_method == 'round_globally':
+                    total += round_fn(base_value * (1.0 + sum(payload)))
+                else:
+                    total += round_fn(base_value) + sum(round_fn(base_value * rate) for rate in payload)
+            else:
+                res = payload.compute_all(
+                    base_value,
+                    currency=currency,
+                    quantity=1.0,
+                    product=Product.browse(pid).with_company(company),
+                    handle_price_include=False,
+                )
+                total += res['total_included']
+
+        return total
+
+    def _query_warehouses_base_values_sql(self, warehouses, wh_loc_map, deduplicate_locations=False):
+        """Run a single SQL query across `warehouses` to compute {wh_id: {product_id: base_val}}."""
+        loc_ids_arg, wh_ids_arg, wh_cids_arg = [], [], []
+        seen_lids = set()
+        for wh in warehouses:
+            wh_comp_id = (wh.company_id or self.company_id).id
+            for lid in wh_loc_map.get(wh.id, ()):
+                if deduplicate_locations:
+                    if lid in seen_lids:
+                        continue
+                    seen_lids.add(lid)
+                loc_ids_arg.append(lid)
+                wh_ids_arg.append(wh.id)
+                wh_cids_arg.append(wh_comp_id)
+
+        if not loc_ids_arg:
+            return {}
+
+        has_lot_valuated = 'lot_valuated' in self.env['product.product']._fields
+        lot_val_expr = "COALESCE(pt.lot_valuated, FALSE)" if has_lot_valuated else "FALSE"
+
+        self.env.cr.execute(
+            f"""
+            WITH wh_locs (loc_id, wh_id, wh_company_id) AS (
+                SELECT * FROM UNNEST(%s::int[], %s::int[], %s::int[])
+            ),
+            loc_quants AS (
+                SELECT wl.wh_id,
+                       sq.product_id,
+                       sq.lot_id,
+                       COALESCE(sq.company_id, wl.wh_company_id) AS cost_company_id,
+                       sq.quantity,
+                       {lot_val_expr} AS is_lot_valuated
+                FROM stock_quant sq
+                JOIN wh_locs wl ON wl.loc_id = sq.location_id
+                JOIN product_product pp ON pp.id = sq.product_id
+                JOIN product_template pt ON pt.id = pp.product_tmpl_id
+                JOIN stock_location sl ON sl.id = sq.location_id
+                LEFT JOIN res_company rc ON rc.id = sq.company_id
+                WHERE sq.quantity != 0
+                  AND (
+                      sq.company_id IS NULL
+                      OR (
+                          (sl.usage = 'internal' OR (sl.usage = 'transit' AND sl.company_id IS NOT NULL))
+                          AND (sq.owner_id IS NULL OR sq.owner_id = rc.partner_id)
+                      )
+                  )
+            ),
+            prod_agg AS (
+                SELECT wh_id, product_id, cost_company_id, SUM(quantity) AS qty
+                FROM loc_quants
+                WHERE NOT is_lot_valuated OR lot_id IS NULL
+                GROUP BY wh_id, product_id, cost_company_id
+            ),
+            lot_agg AS (
+                SELECT wh_id, product_id, lot_id, cost_company_id, SUM(quantity) AS qty
+                FROM loc_quants
+                WHERE is_lot_valuated AND lot_id IS NOT NULL
+                GROUP BY wh_id, product_id, lot_id, cost_company_id
+            ),
+            prod_svl AS (
+                SELECT svl.product_id,
+                       svl.company_id,
+                       SUM(svl.value) AS val_sum,
+                       SUM(svl.quantity) AS qty_sum
+                FROM stock_valuation_layer svl
+                JOIN (SELECT DISTINCT product_id, cost_company_id FROM prod_agg) pkeys
+                  ON pkeys.product_id = svl.product_id
+                 AND pkeys.cost_company_id = svl.company_id
+                GROUP BY svl.product_id, svl.company_id
+            ),
+            lot_svl AS (
+                SELECT svl.lot_id,
+                       svl.company_id,
+                       SUM(svl.value) AS val_sum,
+                       SUM(svl.quantity) AS qty_sum
+                FROM stock_valuation_layer svl
+                JOIN (SELECT DISTINCT lot_id, cost_company_id FROM lot_agg) lkeys
+                  ON lkeys.lot_id = svl.lot_id
+                 AND lkeys.cost_company_id = svl.company_id
+                GROUP BY svl.lot_id, svl.company_id
+            )
+            SELECT wh_id, product_id, SUM(base_val) AS total_base_val
+            FROM (
+                SELECT pa.wh_id,
+                       pa.product_id,
+                       pa.qty * CASE
+                           WHEN COALESCE(ps.qty_sum, 0) != 0
+                           THEN ROUND(ps.val_sum::numeric, COALESCE(cur.decimal_places, 2))::double precision / ps.qty_sum
+                           ELSE 0.0
+                       END AS base_val
+                FROM prod_agg pa
+                LEFT JOIN prod_svl ps
+                    ON ps.product_id = pa.product_id AND ps.company_id = pa.cost_company_id
+                LEFT JOIN res_company comp ON comp.id = pa.cost_company_id
+                LEFT JOIN res_currency cur ON cur.id = comp.currency_id
+
+                UNION ALL
+
+                SELECT la.wh_id,
+                       la.product_id,
+                       la.qty * CASE
+                           WHEN COALESCE(ls.qty_sum, 0) != 0
+                           THEN ROUND(ls.val_sum::numeric, COALESCE(cur.decimal_places, 2))::double precision / ls.qty_sum
+                           ELSE 0.0
+                       END AS base_val
+                FROM lot_agg la
+                LEFT JOIN lot_svl ls
+                    ON ls.lot_id = la.lot_id AND ls.company_id = la.cost_company_id
+                LEFT JOIN res_company comp ON comp.id = la.cost_company_id
+                LEFT JOIN res_currency cur ON cur.id = comp.currency_id
+            ) t
+            GROUP BY wh_id, product_id
+            HAVING SUM(base_val) > 0
+            """,
+            (loc_ids_arg, wh_ids_arg, wh_cids_arg),
+        )
+        result = {}
+        for wh_id, pid, total_base_val in self.env.cr.fetchall():
+            result.setdefault(wh_id, {})[pid] = total_base_val
+        return result
+
     def _compute_warehouses_inventory_value(self, warehouses, shared_cache=None):
-        """Aggregate stock value (incl. purchase GST) across warehouses via batched _read_group."""
+        """Aggregate stock value (incl. purchase GST) across warehouses."""
         self.ensure_one()
+        if not warehouses:
+            return 0.0
+
         StockQuant = self.env['stock.quant'].sudo()
+        has_value_field = 'value' in StockQuant._fields
+        today = fields.Date.context_today(self)
+
+        if has_value_field:
+            wh_loc_map = self._get_warehouse_child_location_map(warehouses, loc_field='lot_stock_id')
+            wh_base_map = self._query_warehouses_base_values_sql(
+                warehouses, wh_loc_map, deduplicate_locations=True
+            )
+            if not wh_base_map:
+                return 0.0
+            all_pids = list({pid for prod_map in wh_base_map.values() for pid in prod_map})
+            prod_tax_ids_map = self._prefetch_product_taxes_map(all_pids)
+            tax_ctx_cache = {}
+            total_inventory = 0.0
+            for wh in warehouses:
+                prod_map = wh_base_map.get(wh.id)
+                if not prod_map:
+                    continue
+                wh_company = wh.company_id or self.company_id
+                wh_currency = wh_company.currency_id or self.currency_id
+                wh_total = self._sum_gst_included_values(
+                    prod_map, wh_company, wh_currency, self.company_id,
+                    prod_tax_ids_map, tax_ctx_cache,
+                )
+                if self.currency_id and wh_currency and wh_currency != self.currency_id:
+                    wh_total = wh_currency._convert(wh_total, self.currency_id, self.company_id, today)
+                total_inventory += wh_total
+            return total_inventory
+
         StockLocation = self.env['stock.location'].sudo()
         Product = self.env['product.product'].sudo()
-        has_value_field = 'value' in StockQuant._fields
         has_lot_valuated = 'lot_valuated' in Product._fields
         seen_location_ids = set()
         total_inventory = 0.0
-        today = fields.Date.context_today(self)
 
         if shared_cache is None:
             shared_cache = {}
