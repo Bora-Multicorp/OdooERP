@@ -977,31 +977,102 @@ class InsurancePolicy(models.Model):
         )
         return res['total_included']
 
-    def _get_fb_inventory_value(self):
-        """Return total stock value (including purchase GST) across covered warehouses."""
+    def _compute_warehouses_inventory_value(self, warehouses):
+        """Aggregate stock value (incl. purchase GST) across warehouses via _read_group."""
         self.ensure_one()
-        warehouses = self._get_fb_warehouses()
-        seen_quant_ids = set()
+        StockQuant = self.env['stock.quant'].sudo()
+        StockLocation = self.env['stock.location'].sudo()
+        has_value_field = 'value' in StockQuant._fields
+        seen_location_ids = set()
         total_inventory = 0.0
         today = fields.Date.context_today(self)
+
+        unit_cost_cache = {}
+        lot_cost_cache = {}
+
+        def _get_product_unit_cost(product, comp):
+            key = (product.id, comp.id)
+            if key not in unit_cost_cache:
+                p_comp = product.with_company(comp)
+                if has_value_field:
+                    qty_svl = p_comp.quantity_svl
+                    unit_cost_cache[key] = (p_comp.value_svl / qty_svl) if qty_svl else 0.0
+                elif 'avg_cost' in p_comp._fields:
+                    unit_cost_cache[key] = p_comp.avg_cost
+                else:
+                    unit_cost_cache[key] = p_comp.standard_price
+            return unit_cost_cache[key]
+
+        def _get_lot_unit_cost(product, lot, comp):
+            key = (lot.id, comp.id)
+            if key not in lot_cost_cache:
+                l_comp = lot.with_company(comp)
+                if has_value_field:
+                    qty_svl = l_comp.quantity_svl
+                    lot_cost_cache[key] = (l_comp.value_svl / qty_svl) if qty_svl else 0.0
+                elif 'avg_cost' in product._fields:
+                    lot_cost_cache[key] = l_comp.avg_cost
+                else:
+                    lot_cost_cache[key] = product.with_company(comp).standard_price
+            return lot_cost_cache[key]
 
         for wh in warehouses:
             if not wh.lot_stock_id:
                 continue
             wh_company = wh.company_id or self.company_id
             wh_currency = wh_company.currency_id or self.currency_id
-            quants = self.env['stock.quant'].sudo().search([
-                ('location_id', 'child_of', wh.lot_stock_id.id),
-                ('quantity', '!=', 0),
-            ])
+            wh_loc_ids = StockLocation.search([('id', 'child_of', wh.lot_stock_id.id)]).ids
+            new_loc_ids = [lid for lid in wh_loc_ids if lid not in seen_location_ids]
+            if not new_loc_ids:
+                continue
+            seen_location_ids.update(new_loc_ids)
 
+            grouped = StockQuant._read_group(
+                [('location_id', 'in', new_loc_ids), ('quantity', '!=', 0)],
+                ['product_id', 'location_id', 'company_id', 'owner_id'],
+                ['quantity:sum'],
+            )
             product_totals = {}
-            for q in quants:
-                if q.id in seen_quant_ids:
+            lot_valuated_products = set()
+            for product, location, q_company, owner, qty_sum in grouped:
+                if not product or not qty_sum:
                     continue
-                seen_quant_ids.add(q.id)
-                q_val = self._get_quant_base_value(q, wh_company)
-                product_totals[q.product_id] = product_totals.get(q.product_id, 0.0) + q_val
+                if has_value_field and q_company:
+                    if not location or not location._should_be_valued():
+                        continue
+                    if owner and owner != q_company.partner_id:
+                        continue
+                if product.lot_valuated:
+                    lot_valuated_products.add(product.id)
+                    continue
+                cost_company = q_company or wh_company
+                unit_cost = _get_product_unit_cost(product, cost_company)
+                product_totals[product] = product_totals.get(product, 0.0) + (qty_sum * unit_cost)
+
+            if lot_valuated_products:
+                lot_grouped = StockQuant._read_group(
+                    [
+                        ('location_id', 'in', new_loc_ids),
+                        ('quantity', '!=', 0),
+                        ('product_id', 'in', list(lot_valuated_products)),
+                    ],
+                    ['product_id', 'lot_id', 'location_id', 'company_id', 'owner_id'],
+                    ['quantity:sum'],
+                )
+                for product, lot, location, q_company, owner, qty_sum in lot_grouped:
+                    if not product or not qty_sum:
+                        continue
+                    if has_value_field and q_company:
+                        if not location or not location._should_be_valued():
+                            continue
+                        if owner and owner != q_company.partner_id:
+                            continue
+                    cost_company = q_company or wh_company
+                    if lot:
+                        unit_cost = _get_lot_unit_cost(product, lot, cost_company)
+                    else:
+                        unit_cost = _get_product_unit_cost(product, cost_company)
+                    product_totals[product] = product_totals.get(product, 0.0) + (qty_sum * unit_cost)
 
             wh_total = 0.0
             for product, base_value in product_totals.items():
@@ -1014,6 +1085,11 @@ class InsurancePolicy(models.Model):
             total_inventory += wh_total
 
         return total_inventory
+
+    def _get_fb_inventory_value(self):
+        """Return total stock value (including purchase GST) across covered warehouses."""
+        self.ensure_one()
+        return self._compute_warehouses_inventory_value(self._get_fb_warehouses())
 
     def _get_fb_balance(self):
         """
@@ -1391,39 +1467,7 @@ class InsurancePolicy(models.Model):
     def _get_grn_warehouse_stock_value(self):
         """Return total warehouse stock value (incl. purchase GST) in policy currency."""
         self.ensure_one()
-        warehouses = self._get_grn_covered_warehouses()
-        seen_quant_ids = set()
-        total_inventory = 0.0
-        today = fields.Date.context_today(self)
-
-        for wh in warehouses:
-            if not wh.lot_stock_id:
-                continue
-            wh_company = wh.company_id or self.company_id
-            wh_currency = wh_company.currency_id or self.currency_id
-            quants = self.env['stock.quant'].sudo().search([
-                ('location_id', 'child_of', wh.lot_stock_id.id),
-                ('quantity', '!=', 0),
-            ])
-            product_totals = {}
-            for q in quants:
-                if q.id in seen_quant_ids:
-                    continue
-                seen_quant_ids.add(q.id)
-                q_val = self._get_grn_quant_base_value(q, wh_company)
-                product_totals[q.product_id] = product_totals.get(q.product_id, 0.0) + q_val
-
-            wh_total = 0.0
-            for product, base_value in product_totals.items():
-                if base_value <= 0:
-                    continue
-                wh_total += self._apply_grn_purchase_gst(product, base_value, wh_company, wh_currency)
-
-            if self.currency_id and wh_currency and wh_currency != self.currency_id:
-                wh_total = wh_currency._convert(wh_total, self.currency_id, self.company_id, today)
-            total_inventory += wh_total
-
-        return total_inventory
+        return self._compute_warehouses_inventory_value(self._get_grn_covered_warehouses())
 
     def _get_grn_threshold_limit(self):
         """Return GRN warning threshold = 50% of tolerance limit (Sum Insured × Tolerance %)."""
