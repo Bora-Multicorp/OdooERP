@@ -415,8 +415,23 @@ class InsurancePolicy(models.Model):
 
     @api.depends('payment_ids')
     def _compute_payment_count(self):
+        saved = self.filtered('id')
+        counts = {}
+        if saved:
+            counts = {
+                policy.id: count
+                for policy, count in self.env['account.payment'].sudo()._read_group(
+                    [('insurance_policy_id', 'in', saved.ids)],
+                    ['insurance_policy_id'],
+                    ['__count'],
+                )
+                if policy
+            }
         for rec in self:
-            rec.payment_count = len(rec.payment_ids)
+            if rec.id:
+                rec.payment_count = counts.get(rec.id, 0)
+            else:
+                rec.payment_count = len(rec.payment_ids)
 
     # ── Payment workflow helpers ──────────────────────────────────────────────
 
@@ -832,11 +847,59 @@ class InsurancePolicy(models.Model):
 
     @api.depends('initial_sum_insured', 'warehouse_id', 'is_marine', 'state', 'start_date')
     def _compute_sum_insured(self):
+        same_premises_cache = {}
+        shipped_cache = {}
         for rec in self:
             if rec.is_marine and rec.warehouse_id and rec.state == 'active':
-                rec.sum_insured = rec._get_marine_remaining()
+                cache_key = (rec.warehouse_id.id, rec.start_date)
+                if cache_key not in shipped_cache:
+                    shipped_cache[cache_key] = rec._get_marine_shipped_total(
+                        rec.warehouse_id,
+                        rec.start_date,
+                        same_premises_cache=same_premises_cache,
+                    )
+                rec.sum_insured = max(rec.initial_sum_insured - shipped_cache[cache_key], 0.0)
             else:
                 rec.sum_insured = rec.initial_sum_insured
+
+    def _get_marine_shipped_total(self, warehouse, start_date, same_premises_cache=None):
+        """Return total standard_price value of goods shipped out of `warehouse` since `start_date`."""
+        view_loc = warehouse.sudo().view_location_id
+        same_premises_ids = []
+        if view_loc:
+            if same_premises_cache is not None and view_loc.id in same_premises_cache:
+                same_premises_ids = same_premises_cache[view_loc.id]
+            else:
+                same_premises_ids = self.env['stock.location'].sudo().search(
+                    [('id', 'child_of', view_loc.id)]
+                ).ids
+                if same_premises_cache is not None:
+                    same_premises_cache[view_loc.id] = same_premises_ids
+
+        move_domain = [
+            ('state', '=', 'done'),
+            ('picking_id.picking_type_id.warehouse_id', '=', warehouse.id),
+            ('picking_id.picking_type_code', '=', 'outgoing'),
+            ('picking_id.state', '=', 'done'),
+        ]
+        if start_date:
+            move_domain.append(('picking_id.date_done', '>=', fields.Datetime.to_datetime(start_date)))
+        if same_premises_ids:
+            move_domain.append(('picking_id.location_dest_id', 'not in', same_premises_ids))
+
+        grouped = self.env['stock.move'].sudo()._read_group(
+            move_domain,
+            ['product_id'],
+            ['quantity:sum'],
+        )
+        product_ids = [prod.id for prod, qty in grouped if prod and qty]
+        if not product_ids:
+            return 0.0
+
+        products = self.env['product.product'].sudo().browse(product_ids)
+        products.fetch(['standard_price'])
+        price_by_pid = {p.id: p.standard_price for p in products}
+        return sum(qty * price_by_pid.get(prod.id, 0.0) for prod, qty in grouped if prod and qty)
 
     def _get_marine_remaining(self):
         """
@@ -851,36 +914,7 @@ class InsurancePolicy(models.Model):
         shipment count against the insured amount.
         """
         self.ensure_one()
-        # Build the set of all locations that belong to this warehouse.
-        view_loc = self.warehouse_id.sudo().view_location_id
-        if view_loc:
-            same_premises_ids = set(
-                self.env['stock.location'].sudo().search(
-                    [('id', 'child_of', view_loc.id)]
-                ).ids
-            )
-        else:
-            same_premises_ids = set()
-
-        domain = [
-            ('picking_type_id.warehouse_id', '=', self.warehouse_id.id),
-            ('picking_type_code', '=', 'outgoing'),
-            ('state', '=', 'done'),
-        ]
-        if self.start_date:
-            domain.append(('date_done', '>=', fields.Datetime.to_datetime(self.start_date)))
-
-        pickings = self.env['stock.picking'].sudo().search(domain)
-        total_shipped = 0.0
-        for picking in pickings:
-            # Destination is within the same warehouse → goods never left → skip.
-            if picking.location_dest_id.id in same_premises_ids:
-                continue
-            for move in picking.move_ids.filtered(lambda m: m.state == 'done'):
-                # Odoo 18: move.quantity is the done qty.
-                done_qty = getattr(move, 'quantity', None) or getattr(move, 'quantity_done', 0.0)
-                total_shipped += done_qty * move.product_id.standard_price
-
+        total_shipped = self._get_marine_shipped_total(self.warehouse_id, self.start_date)
         return max(self.initial_sum_insured - total_shipped, 0.0)
 
     # ── Compute: balance_sum_insured (F&B only) ──────────────────────────────────────────
@@ -927,11 +961,23 @@ class InsurancePolicy(models.Model):
                  'floater_location_ids', 'is_fire_burglary', 'state', 'policy_type',
                  'company_id', 'additional_company_ids', 'currency_id')
     def _compute_balance_sum_insured(self):
-        for rec in self:
-            if not rec.is_fire_burglary or rec.state == 'expired':
-                rec.balance_sum_insured = 0.0
-            else:
-                rec.balance_sum_insured = rec._get_fb_balance()
+        fb_policies = self.filtered(lambda r: r.is_fire_burglary and r.state != 'expired')
+        for rec in (self - fb_policies):
+            rec.balance_sum_insured = 0.0
+        if not fb_policies:
+            return
+
+        shared_cache = {}
+        inv_cache = {}
+        for rec in fb_policies:
+            warehouses = rec._get_fb_warehouses()
+            inv_key = (tuple(warehouses.ids), rec.company_id.id, rec.currency_id.id)
+            if inv_key not in inv_cache:
+                inv_cache[inv_key] = rec._compute_warehouses_inventory_value(
+                    warehouses,
+                    shared_cache=shared_cache,
+                )
+            rec.balance_sum_insured = max(rec.initial_sum_insured - inv_cache[inv_key], 0.0)
 
     def _get_fb_warehouses(self):
         """Return the stock.warehouse recordset covered by this Fire & Burglary policy."""
@@ -977,108 +1023,269 @@ class InsurancePolicy(models.Model):
         )
         return res['total_included']
 
-    def _compute_warehouses_inventory_value(self, warehouses):
-        """Aggregate stock value (incl. purchase GST) across warehouses via _read_group."""
+    def _populate_product_unit_costs(self, missing_by_comp, has_value_field, unit_cost_cache):
+        """Batch-populate unit_cost_cache[(product_id, company_id)] across companies."""
+        if not missing_by_comp:
+            return
+        SVL = self.env['stock.valuation.layer'].sudo()
+        Product = self.env['product.product'].sudo()
+        has_avg_cost = 'avg_cost' in Product._fields
+        for comp, pids in missing_by_comp.items():
+            pid_list = list(pids)
+            if not pid_list:
+                continue
+            if has_value_field:
+                comp_currency = comp.currency_id
+                found_pids = set()
+                for i in range(0, len(pid_list), 5000):
+                    chunk = pid_list[i:i + 5000]
+                    svl_groups = SVL._read_group(
+                        [*SVL._check_company_domain(comp.id), ('product_id', 'in', chunk)],
+                        ['product_id'],
+                        ['value:sum', 'quantity:sum'],
+                    )
+                    for svl_prod, val_sum, qty_sum in svl_groups:
+                        if not svl_prod:
+                            continue
+                        found_pids.add(svl_prod.id)
+                        val_svl = comp_currency.round(val_sum) if comp_currency else val_sum
+                        unit_cost_cache[(svl_prod.id, comp.id)] = (val_svl / qty_sum) if qty_sum else 0.0
+                for pid in pid_list:
+                    if pid not in found_pids:
+                        unit_cost_cache[(pid, comp.id)] = 0.0
+            else:
+                prods = Product.with_company(comp).browse(pid_list)
+                field_name = 'avg_cost' if has_avg_cost else 'standard_price'
+                prods.fetch([field_name])
+                for prod in prods:
+                    unit_cost_cache[(prod.id, comp.id)] = getattr(prod, field_name) or 0.0
+
+    def _populate_lot_unit_costs(self, missing_lots_by_comp, has_value_field, lot_cost_cache):
+        """Batch-populate lot_cost_cache[(lot_id, company_id)] across companies."""
+        if not missing_lots_by_comp:
+            return
+        SVL = self.env['stock.valuation.layer'].sudo()
+        Lot = self.env['stock.lot'].sudo()
+        Product = self.env['product.product'].sudo()
+        has_avg_cost = 'avg_cost' in Product._fields
+        for comp, lot_map in missing_lots_by_comp.items():
+            lid_list = list(lot_map.keys())
+            if not lid_list:
+                continue
+            if has_value_field:
+                comp_currency = comp.currency_id
+                found_lids = set()
+                for i in range(0, len(lid_list), 5000):
+                    chunk = lid_list[i:i + 5000]
+                    svl_groups = SVL._read_group(
+                        [*SVL._check_company_domain(comp.id), ('lot_id', 'in', chunk)],
+                        ['lot_id'],
+                        ['value:sum', 'quantity:sum'],
+                    )
+                    for svl_lot, val_sum, qty_sum in svl_groups:
+                        if not svl_lot:
+                            continue
+                        found_lids.add(svl_lot.id)
+                        val_svl = comp_currency.round(val_sum) if comp_currency else val_sum
+                        lot_cost_cache[(svl_lot.id, comp.id)] = (val_svl / qty_sum) if qty_sum else 0.0
+                for lid in lid_list:
+                    if lid not in found_lids:
+                        lot_cost_cache[(lid, comp.id)] = 0.0
+            elif has_avg_cost:
+                lots = Lot.with_company(comp).browse(lid_list)
+                lots.fetch(['avg_cost'])
+                for lot in lots:
+                    lot_cost_cache[(lot.id, comp.id)] = lot.avg_cost or 0.0
+            else:
+                prod_ids = list({prod.id for prod in lot_map.values()})
+                prods = Product.with_company(comp).browse(prod_ids)
+                prods.fetch(['standard_price'])
+                price_by_pid = {p.id: (p.standard_price or 0.0) for p in prods}
+                for lid, prod in lot_map.items():
+                    lot_cost_cache[(lid, comp.id)] = price_by_pid.get(prod.id, 0.0)
+
+    def _compute_warehouses_inventory_value(self, warehouses, shared_cache=None):
+        """Aggregate stock value (incl. purchase GST) across warehouses via batched _read_group."""
         self.ensure_one()
         StockQuant = self.env['stock.quant'].sudo()
         StockLocation = self.env['stock.location'].sudo()
+        Product = self.env['product.product'].sudo()
         has_value_field = 'value' in StockQuant._fields
+        has_lot_valuated = 'lot_valuated' in Product._fields
         seen_location_ids = set()
         total_inventory = 0.0
         today = fields.Date.context_today(self)
 
-        unit_cost_cache = {}
-        lot_cost_cache = {}
+        if shared_cache is None:
+            shared_cache = {}
+        wh_loc_cache = shared_cache.setdefault('wh_loc_cache', {})
+        valued_loc_cache = shared_cache.setdefault('valued_loc_cache', {})
+        unit_cost_cache = shared_cache.setdefault('unit_cost_cache', {})
+        lot_cost_cache = shared_cache.setdefault('lot_cost_cache', {})
+        comp_partner_cache = shared_cache.setdefault('comp_partner_cache', {})
 
-        def _get_product_unit_cost(product, comp):
-            key = (product.id, comp.id)
-            if key not in unit_cost_cache:
-                p_comp = product.with_company(comp)
-                if has_value_field:
-                    qty_svl = p_comp.quantity_svl
-                    unit_cost_cache[key] = (p_comp.value_svl / qty_svl) if qty_svl else 0.0
-                elif 'avg_cost' in p_comp._fields:
-                    unit_cost_cache[key] = p_comp.avg_cost
-                else:
-                    unit_cost_cache[key] = p_comp.standard_price
-            return unit_cost_cache[key]
-
-        def _get_lot_unit_cost(product, lot, comp):
-            key = (lot.id, comp.id)
-            if key not in lot_cost_cache:
-                l_comp = lot.with_company(comp)
-                if has_value_field:
-                    qty_svl = l_comp.quantity_svl
-                    lot_cost_cache[key] = (l_comp.value_svl / qty_svl) if qty_svl else 0.0
-                elif 'avg_cost' in product._fields:
-                    lot_cost_cache[key] = l_comp.avg_cost
-                else:
-                    lot_cost_cache[key] = product.with_company(comp).standard_price
-            return lot_cost_cache[key]
+        def _ensure_company_partners(companies):
+            missing_cids = [c.id for c in companies if c and c.id not in comp_partner_cache]
+            if missing_cids:
+                for row in self.env['res.company'].sudo().search_read(
+                    [('id', 'in', missing_cids)], ['partner_id']
+                ):
+                    pid = row['partner_id'][0] if row['partner_id'] else False
+                    comp_partner_cache[row['id']] = pid
 
         for wh in warehouses:
             if not wh.lot_stock_id:
                 continue
             wh_company = wh.company_id or self.company_id
             wh_currency = wh_company.currency_id or self.currency_id
-            wh_loc_ids = StockLocation.search([('id', 'child_of', wh.lot_stock_id.id)]).ids
+
+            lot_stock_id = wh.lot_stock_id.id
+            if lot_stock_id not in wh_loc_cache:
+                wh_loc_cache[lot_stock_id] = StockLocation.search(
+                    [('id', 'child_of', lot_stock_id)]
+                ).ids
+            wh_loc_ids = wh_loc_cache[lot_stock_id]
             new_loc_ids = [lid for lid in wh_loc_ids if lid not in seen_location_ids]
             if not new_loc_ids:
                 continue
             seen_location_ids.update(new_loc_ids)
 
+            all_valued = True
+            if has_value_field:
+                uncached_lids = [lid for lid in new_loc_ids if lid not in valued_loc_cache]
+                if uncached_lids:
+                    for row in StockLocation.search_read(
+                        [('id', 'in', uncached_lids)], ['usage', 'company_id']
+                    ):
+                        valued_loc_cache[row['id']] = (
+                            row['usage'] == 'internal'
+                            or (row['usage'] == 'transit' and bool(row['company_id']))
+                        )
+                    for lid in uncached_lids:
+                        valued_loc_cache.setdefault(lid, False)
+                all_valued = all(valued_loc_cache.get(lid, False) for lid in new_loc_ids)
+
+            include_loc_group = has_value_field and not all_valued
+            groupby_fields = ['product_id', 'company_id', 'owner_id']
+            if include_loc_group:
+                groupby_fields.append('location_id')
+
             grouped = StockQuant._read_group(
                 [('location_id', 'in', new_loc_ids), ('quantity', '!=', 0)],
-                ['product_id', 'location_id', 'company_id', 'owner_id'],
+                groupby_fields,
                 ['quantity:sum'],
             )
+            if not grouped:
+                continue
+
+            if has_lot_valuated:
+                grouped_prods = Product.browse(list({row[0].id for row in grouped if row[0]}))
+                if grouped_prods:
+                    grouped_prods.fetch(['lot_valuated'])
+            if has_value_field:
+                _ensure_company_partners({row[1] for row in grouped if row[1]})
+
             product_totals = {}
             lot_valuated_products = set()
-            for product, location, q_company, owner, qty_sum in grouped:
+            non_lot_rows = []
+            missing_by_comp = {}
+
+            for row in grouped:
+                if include_loc_group:
+                    product, q_company, owner, location, qty_sum = row
+                else:
+                    product, q_company, owner, qty_sum = row
+                    location = None
                 if not product or not qty_sum:
                     continue
                 if has_value_field and q_company:
-                    if not location or not location._should_be_valued():
+                    if include_loc_group and (not location or not valued_loc_cache.get(location.id, False)):
                         continue
-                    if owner and owner != q_company.partner_id:
+                    if owner and owner.id != comp_partner_cache.get(q_company.id):
                         continue
-                if product.lot_valuated:
+                if has_lot_valuated and product.lot_valuated:
                     lot_valuated_products.add(product.id)
                     continue
                 cost_company = q_company or wh_company
-                unit_cost = _get_product_unit_cost(product, cost_company)
+                non_lot_rows.append((product, cost_company, qty_sum))
+                if (product.id, cost_company.id) not in unit_cost_cache:
+                    missing_by_comp.setdefault(cost_company, set()).add(product.id)
+
+            self._populate_product_unit_costs(missing_by_comp, has_value_field, unit_cost_cache)
+            for product, cost_company, qty_sum in non_lot_rows:
+                unit_cost = unit_cost_cache.get((product.id, cost_company.id), 0.0)
                 product_totals[product] = product_totals.get(product, 0.0) + (qty_sum * unit_cost)
 
             if lot_valuated_products:
+                lot_groupby = ['product_id', 'lot_id', 'company_id', 'owner_id']
+                if include_loc_group:
+                    lot_groupby.append('location_id')
                 lot_grouped = StockQuant._read_group(
                     [
                         ('location_id', 'in', new_loc_ids),
                         ('quantity', '!=', 0),
                         ('product_id', 'in', list(lot_valuated_products)),
                     ],
-                    ['product_id', 'lot_id', 'location_id', 'company_id', 'owner_id'],
+                    lot_groupby,
                     ['quantity:sum'],
                 )
-                for product, lot, location, q_company, owner, qty_sum in lot_grouped:
-                    if not product or not qty_sum:
-                        continue
-                    if has_value_field and q_company:
-                        if not location or not location._should_be_valued():
+                if lot_grouped:
+                    if has_value_field:
+                        _ensure_company_partners({row[2] for row in lot_grouped if row[2]})
+                    lot_rows = []
+                    missing_lots_by_comp = {}
+                    missing_lot_prods_by_comp = {}
+                    for row in lot_grouped:
+                        if include_loc_group:
+                            product, lot, q_company, owner, location, qty_sum = row
+                        else:
+                            product, lot, q_company, owner, qty_sum = row
+                            location = None
+                        if not product or not qty_sum:
                             continue
-                        if owner and owner != q_company.partner_id:
-                            continue
-                    cost_company = q_company or wh_company
-                    if lot:
-                        unit_cost = _get_lot_unit_cost(product, lot, cost_company)
-                    else:
-                        unit_cost = _get_product_unit_cost(product, cost_company)
-                    product_totals[product] = product_totals.get(product, 0.0) + (qty_sum * unit_cost)
+                        if has_value_field and q_company:
+                            if include_loc_group and (not location or not valued_loc_cache.get(location.id, False)):
+                                continue
+                            if owner and owner.id != comp_partner_cache.get(q_company.id):
+                                continue
+                        cost_company = q_company or wh_company
+                        lot_rows.append((product, lot, cost_company, qty_sum))
+                        if lot:
+                            if (lot.id, cost_company.id) not in lot_cost_cache:
+                                missing_lots_by_comp.setdefault(cost_company, {})[lot.id] = product
+                        elif (product.id, cost_company.id) not in unit_cost_cache:
+                            missing_lot_prods_by_comp.setdefault(cost_company, set()).add(product.id)
+
+                    self._populate_lot_unit_costs(missing_lots_by_comp, has_value_field, lot_cost_cache)
+                    self._populate_product_unit_costs(missing_lot_prods_by_comp, has_value_field, unit_cost_cache)
+                    for product, lot, cost_company, qty_sum in lot_rows:
+                        if lot:
+                            unit_cost = lot_cost_cache.get((lot.id, cost_company.id), 0.0)
+                        else:
+                            unit_cost = unit_cost_cache.get((product.id, cost_company.id), 0.0)
+                        product_totals[product] = product_totals.get(product, 0.0) + (qty_sum * unit_cost)
 
             wh_total = 0.0
-            for product, base_value in product_totals.items():
-                if base_value <= 0:
-                    continue
-                wh_total += self._apply_purchase_gst(product, base_value, wh_company, wh_currency)
+            positive_products = [p for p, val in product_totals.items() if val > 0]
+            if positive_products:
+                prod_recs = Product.browse([p.id for p in positive_products])
+                prod_recs.fetch(['supplier_taxes_id'])
+                all_taxes = prod_recs.mapped('supplier_taxes_id')
+                if all_taxes:
+                    all_taxes.fetch([
+                        'company_id', 'amount_type', 'amount',
+                        'price_include', 'include_base_amount', 'children_tax_ids',
+                    ])
+                    child_taxes = all_taxes.mapped('children_tax_ids')
+                    if child_taxes:
+                        child_taxes.fetch([
+                            'company_id', 'amount_type', 'amount',
+                            'price_include', 'include_base_amount',
+                        ])
+                for product in positive_products:
+                    wh_total += self._apply_purchase_gst(
+                        product, product_totals[product], wh_company, wh_currency
+                    )
 
             if self.currency_id and wh_currency and wh_currency != self.currency_id:
                 wh_total = wh_currency._convert(wh_total, self.currency_id, self.company_id, today)
