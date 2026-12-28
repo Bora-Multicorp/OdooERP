@@ -408,8 +408,23 @@ class InsurancePolicy(models.Model):
 
     @api.depends('payment_ids')
     def _compute_payment_count(self):
+        saved = self.filtered('id')
+        counts = {}
+        if saved:
+            counts = {
+                policy.id: count
+                for policy, count in self.env['account.payment'].sudo()._read_group(
+                    [('insurance_policy_id', 'in', saved.ids)],
+                    ['insurance_policy_id'],
+                    ['__count'],
+                )
+                if policy
+            }
         for rec in self:
-            rec.payment_count = len(rec.payment_ids)
+            if rec.id:
+                rec.payment_count = counts.get(rec.id, 0)
+            else:
+                rec.payment_count = len(rec.payment_ids)
 
     # ── Payment workflow helpers ──────────────────────────────────────────────
 
@@ -820,11 +835,59 @@ class InsurancePolicy(models.Model):
 
     @api.depends('initial_sum_insured', 'warehouse_id', 'is_marine', 'state', 'start_date')
     def _compute_sum_insured(self):
+        same_premises_cache = {}
+        shipped_cache = {}
         for rec in self:
             if rec.is_marine and rec.warehouse_id and rec.state == 'active':
-                rec.sum_insured = rec._get_marine_remaining()
+                cache_key = (rec.warehouse_id.id, rec.start_date)
+                if cache_key not in shipped_cache:
+                    shipped_cache[cache_key] = rec._get_marine_shipped_total(
+                        rec.warehouse_id,
+                        rec.start_date,
+                        same_premises_cache=same_premises_cache,
+                    )
+                rec.sum_insured = max(rec.initial_sum_insured - shipped_cache[cache_key], 0.0)
             else:
                 rec.sum_insured = rec.initial_sum_insured
+
+    def _get_marine_shipped_total(self, warehouse, start_date, same_premises_cache=None):
+        """Return total standard_price value of goods shipped out of `warehouse` since `start_date`."""
+        view_loc = warehouse.sudo().view_location_id
+        same_premises_ids = []
+        if view_loc:
+            if same_premises_cache is not None and view_loc.id in same_premises_cache:
+                same_premises_ids = same_premises_cache[view_loc.id]
+            else:
+                same_premises_ids = self.env['stock.location'].sudo().search(
+                    [('id', 'child_of', view_loc.id)]
+                ).ids
+                if same_premises_cache is not None:
+                    same_premises_cache[view_loc.id] = same_premises_ids
+
+        move_domain = [
+            ('state', '=', 'done'),
+            ('picking_id.picking_type_id.warehouse_id', '=', warehouse.id),
+            ('picking_id.picking_type_code', '=', 'outgoing'),
+            ('picking_id.state', '=', 'done'),
+        ]
+        if start_date:
+            move_domain.append(('picking_id.date_done', '>=', fields.Datetime.to_datetime(start_date)))
+        if same_premises_ids:
+            move_domain.append(('picking_id.location_dest_id', 'not in', same_premises_ids))
+
+        grouped = self.env['stock.move'].sudo()._read_group(
+            move_domain,
+            ['product_id'],
+            ['quantity:sum'],
+        )
+        product_ids = [prod.id for prod, qty in grouped if prod and qty]
+        if not product_ids:
+            return 0.0
+
+        products = self.env['product.product'].sudo().browse(product_ids)
+        products.fetch(['standard_price'])
+        price_by_pid = {p.id: p.standard_price for p in products}
+        return sum(qty * price_by_pid.get(prod.id, 0.0) for prod, qty in grouped if prod and qty)
 
     def _get_marine_remaining(self):
         """
@@ -839,36 +902,7 @@ class InsurancePolicy(models.Model):
         shipment count against the insured amount.
         """
         self.ensure_one()
-        # Build the set of all locations that belong to this warehouse.
-        view_loc = self.warehouse_id.sudo().view_location_id
-        if view_loc:
-            same_premises_ids = set(
-                self.env['stock.location'].sudo().search(
-                    [('id', 'child_of', view_loc.id)]
-                ).ids
-            )
-        else:
-            same_premises_ids = set()
-
-        domain = [
-            ('picking_type_id.warehouse_id', '=', self.warehouse_id.id),
-            ('picking_type_code', '=', 'outgoing'),
-            ('state', '=', 'done'),
-        ]
-        if self.start_date:
-            domain.append(('date_done', '>=', fields.Datetime.to_datetime(self.start_date)))
-
-        pickings = self.env['stock.picking'].sudo().search(domain)
-        total_shipped = 0.0
-        for picking in pickings:
-            # Destination is within the same warehouse → goods never left → skip.
-            if picking.location_dest_id.id in same_premises_ids:
-                continue
-            for move in picking.move_ids.filtered(lambda m: m.state == 'done'):
-                # Odoo 18: move.quantity is the done qty.
-                done_qty = getattr(move, 'quantity', None) or getattr(move, 'quantity_done', 0.0)
-                total_shipped += done_qty * move.product_id.standard_price
-
+        total_shipped = self._get_marine_shipped_total(self.warehouse_id, self.start_date)
         return max(self.initial_sum_insured - total_shipped, 0.0)
 
     # ── Compute: balance_sum_insured (F&B only) ──────────────────────────────────────────
@@ -905,11 +939,86 @@ class InsurancePolicy(models.Model):
     @api.depends('initial_sum_insured', 'warehouse_id', 'additional_warehouse_id',
                  'floater_location_ids', 'is_fire_burglary', 'state', 'policy_type')
     def _compute_balance_sum_insured(self):
-        for rec in self:
-            if not rec.is_fire_burglary or rec.state == 'expired':
-                rec.balance_sum_insured = 0.0
-            else:
-                rec.balance_sum_insured = rec._get_fb_balance()
+        fb_policies = self.filtered(lambda r: r.is_fire_burglary and r.state != 'expired')
+        for rec in (self - fb_policies):
+            rec.balance_sum_insured = 0.0
+        if not fb_policies:
+            return
+
+        shared_cache = {}
+        inv_cache = {}
+        for rec in fb_policies:
+            warehouses = rec._get_fb_warehouses()
+            inv_key = (tuple(warehouses.ids), rec.company_id.id, rec.currency_id.id)
+            if inv_key not in inv_cache:
+                inv_cache[inv_key] = rec._compute_warehouses_inventory_value(
+                    warehouses,
+                    shared_cache=shared_cache,
+                )
+            rec.balance_sum_insured = max(rec.initial_sum_insured - inv_cache[inv_key], 0.0)
+
+    def _get_fb_warehouses(self):
+        """Return the stock.warehouse recordset covered by this Fire & Burglary policy."""
+        self.ensure_one()
+        if self.policy_type == 'individual' and (self.warehouse_id or self.additional_warehouse_id):
+            return (self.warehouse_id | self.additional_warehouse_id).sudo()
+        if self.policy_type == 'floater' and self.floater_location_ids:
+            return self.floater_location_ids.sudo()
+        return self.env['stock.warehouse'].sudo().search(
+            [('company_id', '=', self.company_id.id)]
+        )
+
+    def _compute_warehouses_inventory_value(self, warehouses, shared_cache=None):
+        """Aggregate stock value (standard_price) across warehouses via batched _read_group."""
+        self.ensure_one()
+        if not warehouses:
+            return 0.0
+
+        StockQuant = self.env['stock.quant'].sudo()
+        StockLocation = self.env['stock.location'].sudo()
+        Product = self.env['product.product'].sudo()
+
+        if shared_cache is None:
+            shared_cache = {}
+        wh_loc_cache = shared_cache.setdefault('wh_loc_cache', {})
+        price_cache = shared_cache.setdefault('price_cache', {})
+
+        total_inventory = 0.0
+        for wh in warehouses:
+            if not wh.lot_stock_id:
+                continue
+            lot_stock_id = wh.lot_stock_id.id
+            if lot_stock_id not in wh_loc_cache:
+                wh_loc_cache[lot_stock_id] = StockLocation.search(
+                    [('id', 'child_of', lot_stock_id)]
+                ).ids
+            wh_loc_ids = wh_loc_cache[lot_stock_id]
+            if not wh_loc_ids:
+                continue
+
+            grouped = StockQuant._read_group(
+                [('location_id', 'in', wh_loc_ids), ('quantity', '!=', 0)],
+                ['product_id'],
+                ['quantity:sum'],
+            )
+            if not grouped:
+                continue
+
+            missing_pids = [
+                prod.id for prod, qty_sum in grouped
+                if prod and qty_sum and prod.id not in price_cache
+            ]
+            if missing_pids:
+                prods = Product.browse(missing_pids)
+                prods.fetch(['standard_price'])
+                for prod in prods:
+                    price_cache[prod.id] = prod.standard_price or 0.0
+
+            for prod, qty_sum in grouped:
+                if prod and qty_sum:
+                    total_inventory += qty_sum * price_cache.get(prod.id, 0.0)
+
+        return total_inventory
 
     def _get_fb_balance(self):
         """
@@ -921,22 +1030,7 @@ class InsurancePolicy(models.Model):
           • When goods worth 50 K are shipped out, inventory drops to 50 K → balance = 1.5 L.
         """
         self.ensure_one()
-        if self.policy_type == 'individual' and (self.warehouse_id or self.additional_warehouse_id):
-            warehouses = (self.warehouse_id | self.additional_warehouse_id).sudo()
-        elif self.policy_type == 'floater' and self.floater_location_ids:
-            warehouses = self.floater_location_ids.sudo()
-        else:
-            warehouses = self.env['stock.warehouse'].sudo().search(
-                [('company_id', '=', self.company_id.id)])
-
-        total_inventory = 0.0
-        for wh in warehouses:
-            if not wh.lot_stock_id:
-                continue
-            quants = self.env['stock.quant'].sudo().search(
-                [('location_id', 'child_of', wh.lot_stock_id.id)])
-            total_inventory += sum(q.quantity * q.product_id.standard_price for q in quants)
-
+        total_inventory = self._compute_warehouses_inventory_value(self._get_fb_warehouses())
         return max(self.initial_sum_insured - total_inventory, 0.0)
 
     # ── Other computes ───────────────────────────────────────────────────────────────────
@@ -1295,21 +1389,7 @@ class InsurancePolicy(models.Model):
     def _get_avg_inventory(self):
         """Used by declaration reports to get current inventory value."""
         self.ensure_one()
-        total = 0.0
-        if self.policy_type == 'individual' and (self.warehouse_id or self.additional_warehouse_id):
-            locations = (self.warehouse_id | self.additional_warehouse_id).sudo()
-        elif self.policy_type == 'floater' and self.floater_location_ids:
-            locations = self.floater_location_ids.sudo()
-        else:
-            locations = self.env['stock.warehouse'].sudo().search(
-                [('company_id', '=', self.company_id.id)])
-        for wh in locations:
-            if not wh.lot_stock_id:
-                continue
-            quants = self.env['stock.quant'].sudo().search(
-                [('location_id', 'child_of', wh.lot_stock_id.id)])
-            total += sum(q.quantity * q.product_id.standard_price for q in quants)
-        return total
+        return self._compute_warehouses_inventory_value(self._get_fb_warehouses())
 
     def action_view_declarations(self):
         return {
