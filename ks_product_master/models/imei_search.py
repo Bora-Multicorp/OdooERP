@@ -1,10 +1,33 @@
 from odoo import models, fields, api, tools
 
 
+def _drop_stale_btree_index(cr, indexname, tablename):
+    """Drop an existing B-tree index so it can be replaced by a trigram GIN index."""
+    cr.execute("""
+        SELECT am.amname
+          FROM pg_index ix
+          JOIN pg_class idx ON idx.oid = ix.indexrelid
+          JOIN pg_class tbl ON tbl.oid = ix.indrelid
+          JOIN pg_am am ON am.oid = idx.relam
+         WHERE idx.relname = %s
+           AND tbl.relname = %s
+           AND pg_table_is_visible(tbl.oid)
+    """, [indexname, tablename])
+    row = cr.fetchone()
+    if row and row[0] == 'btree':
+        tools.drop_index(cr, indexname, tablename)
+
+
 class StockPickingInherit(models.Model):
     _inherit = 'stock.picking'
 
-    imei_search = fields.Char("IMEI Search", compute="_compute_imei_search", store=True, index=True, tracking=True)
+    # Use trigram (GIN) instead of B-tree: a picking can hold hundreds of IMEIs,
+    # exceeding PostgreSQL's 2704-byte B-tree entry limit and failing ILIKE searches.
+    imei_search = fields.Char("IMEI Search", compute="_compute_imei_search", store=True, index='trigram', tracking=True)
+
+    def init(self):
+        super().init()
+        _drop_stale_btree_index(self._cr, 'stock_picking__imei_search_index', self._table)
 
     @api.depends('move_line_ids.imei', 'move_line_ids.imei2', 'move_line_ids.lot_id')
     def _compute_imei_search(self):
@@ -30,13 +53,17 @@ class StockPickingInherit(models.Model):
                     imeis.add(ml.imei2)
                 if ml.lot_id and ml.lot_id.id in quants_by_lot:
                     imeis.update(quants_by_lot[ml.lot_id.id])
-            picking.imei_search = ','.join(imeis)
+            picking.imei_search = ','.join(sorted(imeis))
 
 
 class StockQuantInherit(models.Model):
     _inherit = 'stock.quant'
 
-    imei_search = fields.Char("IMEI Search", compute="_compute_imei_search", store=True, index=True, tracking=True)
+    imei_search = fields.Char("IMEI Search", compute="_compute_imei_search", store=True, index='trigram', tracking=True)
+
+    def init(self):
+        super().init()
+        _drop_stale_btree_index(self._cr, 'stock_quant__imei_search_index', self._table)
 
     @api.depends('imei', 'imei2')
     def _compute_imei_search(self):
