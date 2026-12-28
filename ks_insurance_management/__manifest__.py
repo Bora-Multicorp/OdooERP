@@ -43,6 +43,7 @@
         'report/report_templates.xml',
         # 'data/test_demo_data.xml',      # TESTING ONLY — remove this line and delete the file when done
     ],
+    
     'installable': True,
     'application': True,
     'auto_install': False,
