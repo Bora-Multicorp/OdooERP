@@ -1,4 +1,5 @@
 from odoo import models, fields, api, tools
+from odoo.tools import sql
 
 
 def _drop_stale_btree_index(cr, indexname, tablename):
@@ -15,7 +16,7 @@ def _drop_stale_btree_index(cr, indexname, tablename):
     """, [indexname, tablename])
     row = cr.fetchone()
     if row and row[0] == 'btree':
-        tools.drop_index(cr, indexname, tablename)
+        sql.drop_index(cr, indexname, tablename)
 
 
 class StockPickingInherit(models.Model):
