@@ -629,6 +629,48 @@ class StockMove(models.Model):
                 lines_to_validate._validate_imei_lot_records_batch()
         return res
 
+    def _create_lot_ids_from_move_line_vals(self, vals_list, product_id, company_id=False):
+        """Search or create stock.lot records, scoping newly created lots on shared products to the move company."""
+        lot_names = {vals['lot_name'] for vals in vals_list if vals.get('lot_name')}
+        if not lot_names:
+            return
+        resolved_company_id = company_id or self.company_id.id or self.env.company.id
+        StockLot = self.env['stock.lot']
+        lot_ids = StockLot.search([
+            ('product_id', '=', product_id),
+            '|', ('company_id', '=', resolved_company_id), ('company_id', '=', False),
+            ('name', 'in', list(lot_names)),
+        ])
+        lot_id_by_name = {}
+        for lot in lot_ids:
+            if lot.name not in lot_id_by_name or lot.company_id.id == resolved_company_id:
+                lot_id_by_name[lot.name] = lot.id
+
+        missing_names = lot_names - set(lot_id_by_name)
+        if missing_names:
+            product = self.env['product.product'].browse(product_id)
+            company = self.env['res.company'].browse(resolved_company_id) if resolved_company_id else self.env['res.company']
+            can_set_company = bool(
+                company
+                and (not product.company_id or company in (product.company_id | product.company_id.all_child_ids))
+            )
+            lots_to_create_vals = []
+            for lot_name in missing_names:
+                lot_val = {'product_id': product_id, 'name': lot_name}
+                if can_set_company:
+                    lot_val['company_id'] = company.id
+                lots_to_create_vals.append(lot_val)
+            created_lots = StockLot.create(lots_to_create_vals)
+            for lot in created_lots:
+                lot_id_by_name[lot.name] = lot.id
+
+        for vals in vals_list:
+            lot_name = vals.get('lot_name', None)
+            if not lot_name:
+                continue
+            vals['lot_id'] = lot_id_by_name[lot_name]
+            vals['lot_name'] = False
+
 
 class StockMoveLine(models.Model):
     _inherit = 'stock.move.line'
@@ -785,6 +827,15 @@ class StockMoveLine(models.Model):
                         if update_vals:
                             quants.write(update_vals)
         return res
+
+    def _prepare_new_lot_vals(self):
+        """Scope new stock.lot records to the move line's company when product.company_id is unset (shared multi-company products)."""
+        vals = super()._prepare_new_lot_vals()
+        if not vals.get('company_id') and not self.product_id.company_id:
+            company = self.company_id or (self.move_id and self.move_id.company_id) or self.env.company
+            if company:
+                vals['company_id'] = company.id
+        return vals
 
     @api.model_create_multi
     def create(self, vals_list):

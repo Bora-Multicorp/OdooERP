@@ -462,7 +462,7 @@ class StockMoveLine(models.Model):
         key_to_index = {}
         key_to_mls = defaultdict(lambda: self.env['stock.move.line'])
         for ml in self:
-            key = (ml.product_id.id, ml.lot_name)
+            key = (ml.product_id.id, ml.lot_name, ml.company_id.id)
             key_to_mls[key] |= ml
             if ml.tracking != 'lot' or key not in key_to_index:
                 key_to_index[key] = len(lot_vals)
