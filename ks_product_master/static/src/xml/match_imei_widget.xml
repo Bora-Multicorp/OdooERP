@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="ks_product_master.MatchImeiNum">
+        <button type="button"
+                class="btn btn-link o_match_imei_num_btn"
+                t-att-disabled="state.matching"
+                t-on-click="onMatchImei">Match IMEI Num</button>
+    </t>
+</templates>
