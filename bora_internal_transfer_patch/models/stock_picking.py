@@ -346,24 +346,31 @@ class StockPicking(models.Model):
             lot_names_unique = list(dict.fromkeys(lot_names_needed))
             lots_by_name = {}
             if lot_names_unique:
+                product = delivery_move.product_id
+                can_set_target_company = (
+                    not product.company_id
+                    or target_company in (product.company_id | product.company_id.all_child_ids)
+                )
                 chunk_size = 1000
                 for i in range(0, len(lot_names_unique), chunk_size):
                     existing_lots = StockLotSudo.search([
-                        ('product_id', '=', delivery_move.product_id.id),
+                        ('product_id', '=', product.id),
                         ('name', 'in', lot_names_unique[i:i + chunk_size]),
-                        ('company_id', '=', target_company.id),
+                        '|', ('company_id', '=', target_company.id), ('company_id', '=', False),
                     ])
                     for lot in existing_lots:
-                        lots_by_name[lot.name] = lot
-                missing_lot_vals = [
-                    {
-                        'name': lname,
-                        'product_id': delivery_move.product_id.id,
-                        'company_id': target_company.id,
-                    }
-                    for lname in lot_names_unique
-                    if lname not in lots_by_name
-                ]
+                        if lot.name not in lots_by_name or lot.company_id.id == target_company.id:
+                            lots_by_name[lot.name] = lot
+                missing_lot_vals = []
+                for lname in lot_names_unique:
+                    if lname not in lots_by_name:
+                        lot_val = {
+                            'name': lname,
+                            'product_id': product.id,
+                        }
+                        if can_set_target_company:
+                            lot_val['company_id'] = target_company.id
+                        missing_lot_vals.append(lot_val)
                 if missing_lot_vals:
                     created_lots = StockLotSudo.with_context(
                         mail_create_nosubscribe=True,
