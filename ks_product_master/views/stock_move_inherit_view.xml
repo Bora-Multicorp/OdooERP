@@ -9,6 +9,7 @@
                     <field name="show_IMEI_field" invisible="1"/>
                     <field name="show_IMEI_field2" invisible="1"/>
                     <field name="hide_imei_fields" invisible="1"/>
+                    <field name="show_match_imei_btn" invisible="1"/>
                     <field name="is_product_dual_sim" invisible="1"/>
                     <field name="dual_sim_mode" invisible="1"/>
                 </xpath>
@@ -20,6 +21,7 @@
                     <button name="action_open_generate_imei_wizard" type="object" string="Generate IMEI" class="btn btn-link" invisible="not hide_imei_fields" groups="ks_product_master.group_generate_imei"/>
                 </xpath>
                 <xpath expr="//widget[@name='import_lots']" position="after">
+                    <widget class="btn btn-link btn-group" name="match_imei_num" invisible="not show_match_imei_btn"/>
                     <button name="action_open_upload_csv_wizard" type="object" string="Upload File" class="btn btn-link" invisible="not display_import_lot"/>
                     <button name="action_download_sample_xlsx" type="object" string="Download Sample Template" class="btn btn-link" invisible="not display_import_lot"/>
                 </xpath>
@@ -59,7 +61,7 @@
                            column_invisible="not parent.hide_imei_fields or not parent.show_IMEI_field" required="1"/>
                     <field name="imei2" placeholder="IMEI No."
                            column_invisible="not parent.hide_imei_fields or not parent.show_IMEI_field2"
-                           required="parent.is_dual_sim_mandatory"/>
+                           required="parent.is_dual_sim_mandatory and parent.picking_code != 'outgoing'"/>
                     <!-- Made In Country — shown in both the picking Detailed Ops tab and
                          the Stock Move popup. optional="show" means visible by default;
                          users can hide it via the column toggle menu. -->
@@ -68,6 +70,8 @@
                            context="{'no_create_edit': True}"
                            optional="show"
                            readonly="state == 'done'"/>
+                    <field name="made_country" column_invisible="1"/>
+                    <field name="specs_made" column_invisible="1"/>
                 </xpath>
             </field>
         </record>

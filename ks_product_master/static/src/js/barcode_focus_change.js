@@ -122,6 +122,58 @@ document.addEventListener(
 
       if (!currentFieldName) return;
 
+      // Delivery transfer (Match IMEI Num mode): scanning/typing IMEI 1 and pressing Enter/Tab
+      // moves the cursor straight to the next line's IMEI 1 field.
+      const formView = row.closest(".o_form_view");
+      const matchImeiBtn = formView?.querySelector(".o_match_imei_num_btn");
+      if (
+        currentFieldName === "imei" &&
+        matchImeiBtn &&
+        matchImeiBtn.offsetParent !== null
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+
+        // Commit current cell value to the Owl record before moving focus
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+
+        const tbody = row.closest("tbody") || row.parentElement;
+        const allRows = Array.from(tbody.querySelectorAll("tr.o_data_row"));
+        const currentRowIndex = allRows.indexOf(row);
+        const nextRow = allRows[currentRowIndex + 1];
+
+        if (nextRow) {
+          const nextImeiCell =
+            nextRow.querySelector("td[name='imei']") ||
+            nextRow.querySelector("[name='imei']");
+          if (nextImeiCell) {
+            nextImeiCell.click();
+          }
+          setTimeout(() => {
+            const updatedRows = Array.from(tbody.querySelectorAll("tr.o_data_row"));
+            const targetRow = updatedRows[currentRowIndex + 1] || nextRow;
+            const nextInput = targetRow?.querySelector(
+              "td[name='imei'] input, [name='imei'] input, input[name='imei']"
+            );
+            if (nextInput) {
+              if (document.activeElement !== nextInput) {
+                nextInput.focus();
+                nextInput.select?.();
+              }
+            }
+          }, 80);
+        } else {
+          // Last row reached: finish editing current input and move focus to Match IMEI Num button
+          input.blur();
+          setTimeout(() => {
+            if (document.body.contains(matchImeiBtn) && matchImeiBtn.offsetParent !== null) {
+              matchImeiBtn.focus();
+            }
+          }, 80);
+        }
+        return;
+      }
+
       const SERIAL_FIELDS = ["lot_name", "lot_id", "imei", "imei2"];
 
       // If Enter or Tab is pressed inside a serial/lot/IMEI input:

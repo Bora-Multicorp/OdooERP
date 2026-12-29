@@ -54,6 +54,8 @@
         'web.assets_backend': [
             'ks_product_master/static/sample/IMEI_ACTIVATION_SAMPLE_REPORT.xlsx',
             'ks_product_master/static/src/js/barcode_focus_change.js',
+            'ks_product_master/static/src/js/match_imei_widget.js',
+            'ks_product_master/static/src/xml/match_imei_widget.xml',
             'ks_product_master/static/src/xml/stock_traceability_report.xml',
         ],
     },
