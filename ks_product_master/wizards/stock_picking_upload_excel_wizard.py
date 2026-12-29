@@ -1086,6 +1086,7 @@ class StockPickingUploadExcelWizard(models.TransientModel):
                     lot = self.env["stock.lot"].search([
                         ("product_id", "=", product.id),
                         ("name", "=", serial),
+                        "|", ("company_id", "=", move.company_id.id), ("company_id", "=", False),
                     ], limit=1)
                     if not lot and imei1:
                         # Try finding by IMEI in stock.quant
