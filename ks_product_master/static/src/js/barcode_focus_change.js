@@ -105,6 +105,44 @@ if (document.readyState === "loading") {
   startObserver();
 }
 
+function moveToNextRowSameField(row, fieldName, matchImeiBtn, input) {
+  const tbody = row.closest("tbody") || row.parentElement;
+  if (!tbody) return;
+  const allRows = Array.from(tbody.querySelectorAll("tr.o_data_row"));
+  const currentRowIndex = allRows.indexOf(row);
+  if (currentRowIndex === -1) return;
+  const nextRow = allRows[currentRowIndex + 1];
+
+  if (nextRow) {
+    const nextCell =
+      nextRow.querySelector(`td[name='${fieldName}']`) ||
+      nextRow.querySelector(`[name='${fieldName}']`);
+    if (nextCell) {
+      nextCell.click();
+    }
+    setTimeout(() => {
+      const updatedRows = Array.from(tbody.querySelectorAll("tr.o_data_row"));
+      const targetRow = updatedRows[currentRowIndex + 1] || nextRow;
+      const nextInput = targetRow?.querySelector(
+        `td[name='${fieldName}'] input, [name='${fieldName}'] input, input[name='${fieldName}']`
+      );
+      if (nextInput && document.activeElement !== nextInput) {
+        nextInput.focus();
+        nextInput.select?.();
+      }
+    }, 80);
+  } else {
+    input?.blur();
+    if (matchImeiBtn) {
+      setTimeout(() => {
+        if (document.body.contains(matchImeiBtn) && matchImeiBtn.offsetParent !== null) {
+          matchImeiBtn.focus();
+        }
+      }, 80);
+    }
+  }
+}
+
 document.addEventListener(
   "keydown",
   function (e) {
@@ -122,54 +160,41 @@ document.addEventListener(
 
       if (!currentFieldName) return;
 
-      // Delivery transfer (Match IMEI Num mode): scanning/typing IMEI 1 and pressing Enter/Tab
-      // moves the cursor straight to the next line's IMEI 1 field.
       const formView = row.closest(".o_form_view");
       const matchImeiBtn = formView?.querySelector(".o_match_imei_num_btn");
+      const isDeliveryMatchMode = Boolean(
+        matchImeiBtn && matchImeiBtn.offsetParent !== null
+      );
+
+      // Delivery transfer (Match IMEI Num mode): Enter/Tab in IMEI 1 or IMEI 2
+      // moves cursor directly to the same field on the next line.
       if (
-        currentFieldName === "imei" &&
-        matchImeiBtn &&
-        matchImeiBtn.offsetParent !== null
+        isDeliveryMatchMode &&
+        (currentFieldName === "imei" || currentFieldName === "imei2")
       ) {
         e.preventDefault();
         e.stopPropagation();
 
-        // Commit current cell value to the Owl record before moving focus
         input.dispatchEvent(new Event("change", { bubbles: true }));
+        moveToNextRowSameField(row, currentFieldName, matchImeiBtn, input);
+        return;
+      }
 
-        const tbody = row.closest("tbody") || row.parentElement;
-        const allRows = Array.from(tbody.querySelectorAll("tr.o_data_row"));
-        const currentRowIndex = allRows.indexOf(row);
-        const nextRow = allRows[currentRowIndex + 1];
-
-        if (nextRow) {
-          const nextImeiCell =
-            nextRow.querySelector("td[name='imei']") ||
-            nextRow.querySelector("[name='imei']");
-          if (nextImeiCell) {
-            nextImeiCell.click();
-          }
+      // Made In: Enter/Tab moves cursor directly to Made In on the next line.
+      if (currentFieldName === "made_in_country_id") {
+        const dropdownOpen = Boolean(
+          input.closest(".o-autocomplete")?.querySelector(".o-autocomplete--dropdown-menu")
+        );
+        if (dropdownOpen) {
+          // Allow AutoComplete to select the highlighted country first, then jump to next row
           setTimeout(() => {
-            const updatedRows = Array.from(tbody.querySelectorAll("tr.o_data_row"));
-            const targetRow = updatedRows[currentRowIndex + 1] || nextRow;
-            const nextInput = targetRow?.querySelector(
-              "td[name='imei'] input, [name='imei'] input, input[name='imei']"
-            );
-            if (nextInput) {
-              if (document.activeElement !== nextInput) {
-                nextInput.focus();
-                nextInput.select?.();
-              }
-            }
-          }, 80);
+            moveToNextRowSameField(row, "made_in_country_id", isDeliveryMatchMode ? matchImeiBtn : null, input);
+          }, 120);
         } else {
-          // Last row reached: finish editing current input and move focus to Match IMEI Num button
-          input.blur();
-          setTimeout(() => {
-            if (document.body.contains(matchImeiBtn) && matchImeiBtn.offsetParent !== null) {
-              matchImeiBtn.focus();
-            }
-          }, 80);
+          e.preventDefault();
+          e.stopPropagation();
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+          moveToNextRowSameField(row, "made_in_country_id", isDeliveryMatchMode ? matchImeiBtn : null, input);
         }
         return;
       }

@@ -660,15 +660,21 @@ class StockMove(models.Model):
         return res
 
     @api.model
-    def action_match_imei_lines(self, move_id=False, lines_payload=None, move_info=None):
-        """Validate scanned IMEI 1 values on outgoing mobile delivery lines and return
-        matched stock.quant details (Pick From, Serial Number, Made In, IMEI 2).
+    def action_match_imei_lines(self, move_id=False, lines_payload=None, move_info=None, options=None):
+        """Validate scanned IMEI 1 / IMEI 2 values on outgoing mobile delivery lines and return
+        matched stock.quant details (Pick From, Serial Number, Made In, IMEI 1, IMEI 2).
         """
         move = self.browse(move_id) if move_id else self.browse()
         if move_id and not move.exists():
             raise UserError(_("Stock move not found."))
 
         move_info = move_info or {}
+        options = options or {}
+        match_imei1 = bool(options.get('match_imei1', True))
+        match_imei2 = bool(options.get('match_imei2', False))
+        if not match_imei1 and not match_imei2:
+            raise ValidationError(_("Please select at least one option: IMEI 1 or IMEI 2."))
+
         product = move.product_id if move else self.env['product.product'].browse(move_info.get('product_id') or 0)
         location = move.location_id if move else self.env['stock.location'].browse(move_info.get('location_id') or 0)
         company = (
@@ -687,7 +693,7 @@ class StockMove(models.Model):
 
         lines_payload = lines_payload or []
         if not lines_payload:
-            raise UserError(_("No move lines found. Please add move lines and scan IMEI 1 numbers."))
+            raise UserError(_("No move lines found. Please add move lines and scan IMEI numbers."))
 
         # Hydrate any off-page lines from DB when list exceeds pagination limit
         db_ids = [item['id'] for item in lines_payload if item.get('from_db') and item.get('id')]
@@ -701,50 +707,106 @@ class StockMove(models.Model):
             if item.get('from_db') and item.get('id') in db_lines_by_id:
                 ml = db_lines_by_id[item['id']]
                 imei1 = (ml.imei or '').strip()
+                imei2 = (ml.imei2 or '').strip()
+                made_in_id = ml.made_in_country_id.id if ml.made_in_country_id else False
                 qty = ml.quantity or 0.0
             else:
                 imei1 = (item.get('imei') or '').strip()
+                imei2 = (item.get('imei2') or '').strip()
+                made_in_id = item.get('made_in_country_id') or False
                 qty = float(item.get('quantity') or 0.0)
             entries.append({
                 'line_num': idx,
                 'cache_key': item.get('cache_key'),
                 'id': item.get('id') or False,
                 'imei1': imei1,
+                'imei2': imei2,
+                'made_in_country_id': made_in_id,
                 'quantity': qty,
             })
 
         total_lines = len(entries)
-        missing_lines = [e['line_num'] for e in entries if not e['imei1']]
-        if missing_lines:
-            filled_count = total_lines - len(missing_lines)
-            preview = ', '.join(str(n) for n in missing_lines[:10])
-            suffix = _('...') if len(missing_lines) > 10 else ''
-            raise ValidationError(
-                _("Count of move lines (%s) and IMEI 1 (%s) do not match. Missing IMEI 1 on line(s): %s%s.")
-                % (total_lines, filled_count, preview, suffix)
-            )
+        if match_imei1:
+            missing_imei1 = [e['line_num'] for e in entries if not e['imei1']]
+            if missing_imei1:
+                filled_count = total_lines - len(missing_imei1)
+                preview = ', '.join(str(n) for n in missing_imei1[:10])
+                suffix = _('...') if len(missing_imei1) > 10 else ''
+                raise ValidationError(
+                    _("Count of move lines (%s) and IMEI 1 (%s) do not match. Missing IMEI 1 on line(s): %s%s.")
+                    % (total_lines, filled_count, preview, suffix)
+                )
+
+        if match_imei2:
+            missing_imei2 = [e['line_num'] for e in entries if not e['imei2']]
+            if missing_imei2:
+                filled_count = total_lines - len(missing_imei2)
+                preview = ', '.join(str(n) for n in missing_imei2[:10])
+                suffix = _('...') if len(missing_imei2) > 10 else ''
+                raise ValidationError(
+                    _("Count of move lines (%s) and IMEI 2 (%s) do not match. Missing IMEI 2 on line(s): %s%s.")
+                    % (total_lines, filled_count, preview, suffix)
+                )
 
         precision = product.uom_id.rounding or 0.01
-        seen_imeis = {}
+        brand_name = (product.product_tmpl_id.brand_id.name or '').lower() if product else ''
+        allow_same_imei = brand_name in ('samsung', 'oneplus')
+
+        seen_imei1 = {}
+        seen_imei2 = {}
+        all_imeis = set()
         for e in entries:
-            imei1 = e['imei1']
             line_num = e['line_num']
-            if not imei1.isdigit() or len(imei1) != 15:
-                raise ValidationError(
-                    _("Line %s: IMEI 1 (%s) must be a 15-digit number.") % (line_num, imei1)
-                )
+            imei1 = e['imei1']
+            imei2 = e['imei2']
+
             if product.tracking == 'serial' and float_compare(e['quantity'], 1.0, precision_rounding=precision) > 0:
                 raise ValidationError(
                     _("Line %s: Quantity for serial-tracked product must be 1.00.") % line_num
                 )
-            if imei1 in seen_imeis:
-                raise ValidationError(
-                    _("Duplicate IMEI 1 (%s) found on line %s and line %s.")
-                    % (imei1, seen_imeis[imei1], line_num)
-                )
-            seen_imeis[imei1] = line_num
 
-        unique_imeis = list(seen_imeis.keys())
+            if match_imei1:
+                if not imei1.isdigit() or len(imei1) != 15:
+                    raise ValidationError(
+                        _("Line %s: IMEI 1 (%s) must be a 15-digit number.") % (line_num, imei1)
+                    )
+                if imei1 in seen_imei1:
+                    raise ValidationError(
+                        _("Duplicate IMEI 1 (%s) found on line %s and line %s.")
+                        % (imei1, seen_imei1[imei1], line_num)
+                    )
+                if imei1 in seen_imei2 and seen_imei2[imei1] != line_num:
+                    raise ValidationError(
+                        _("Duplicate IMEI (%s) found on line %s and line %s.")
+                        % (imei1, seen_imei2[imei1], line_num)
+                    )
+                seen_imei1[imei1] = line_num
+                all_imeis.add(imei1)
+
+            if match_imei2:
+                if not imei2.isdigit() or len(imei2) != 15:
+                    raise ValidationError(
+                        _("Line %s: IMEI 2 (%s) must be a 15-digit number.") % (line_num, imei2)
+                    )
+                if imei2 in seen_imei2:
+                    raise ValidationError(
+                        _("Duplicate IMEI 2 (%s) found on line %s and line %s.")
+                        % (imei2, seen_imei2[imei2], line_num)
+                    )
+                if imei2 in seen_imei1 and seen_imei1[imei2] != line_num:
+                    raise ValidationError(
+                        _("Duplicate IMEI (%s) found on line %s and line %s.")
+                        % (imei2, seen_imei1[imei2], line_num)
+                    )
+                seen_imei2[imei2] = line_num
+                all_imeis.add(imei2)
+
+            if match_imei1 and match_imei2 and imei1 == imei2 and not allow_same_imei:
+                raise ValidationError(
+                    _("Line %s: IMEI 1 and IMEI 2 must be different.") % line_num
+                )
+
+        unique_imeis = list(all_imeis)
 
         # Ensure scanned IMEIs are not already assigned on other moves in this transfer
         if picking and picking.exists():
@@ -756,12 +818,12 @@ class StockMove(models.Model):
                 ol_imei1 = (ol.imei or '').strip()
                 ol_imei2 = (ol.imei2 or '').strip()
                 conflict_imei = (
-                    ol_imei1 if ol_imei1 in seen_imeis
-                    else (ol_imei2 if ol_imei2 in seen_imeis else None)
+                    ol_imei1 if ol_imei1 in all_imeis
+                    else (ol_imei2 if ol_imei2 in all_imeis else None)
                 )
                 if conflict_imei:
                     raise ValidationError(
-                        _("IMEI 1 (%s) is already assigned to another product line (%s) in this transfer.")
+                        _("IMEI (%s) is already assigned to another product line (%s) in this transfer.")
                         % (conflict_imei, ol.product_id.display_name)
                     )
 
@@ -804,18 +866,67 @@ class StockMove(models.Model):
         for e in entries:
             line_num = e['line_num']
             imei1 = e['imei1']
-            candidates = by_imei1.get(imei1) or by_imei2.get(imei1)
-            if not candidates:
-                raise ValidationError(
-                    _("Line %s: IMEI 1 (%s) does not exist in available stock.") % (line_num, imei1)
-                )
+            imei2 = e['imei2']
 
-            prod_quants = candidates.filtered(lambda q: q.product_id.id == product.id)
-            if not prod_quants:
-                raise ValidationError(
-                    _("Line %s: IMEI 1 (%s) does not match product/variant '%s'. It belongs to: %s.")
-                    % (line_num, imei1, product.display_name, candidates[0].product_id.display_name)
-                )
+            if match_imei1 and match_imei2:
+                c1 = by_imei1.get(imei1) or by_imei2.get(imei1)
+                if not c1:
+                    raise ValidationError(
+                        _("Line %s: IMEI 1 (%s) does not exist in available stock.") % (line_num, imei1)
+                    )
+                c2 = by_imei2.get(imei2) or by_imei1.get(imei2)
+                if not c2:
+                    raise ValidationError(
+                        _("Line %s: IMEI 2 (%s) does not exist in available stock.") % (line_num, imei2)
+                    )
+                p1 = c1.filtered(lambda q: q.product_id.id == product.id)
+                if not p1:
+                    raise ValidationError(
+                        _("Line %s: IMEI 1 (%s) does not match product/variant '%s'. It belongs to: %s.")
+                        % (line_num, imei1, product.display_name, c1[0].product_id.display_name)
+                    )
+                p2 = c2.filtered(lambda q: q.product_id.id == product.id)
+                if not p2:
+                    raise ValidationError(
+                        _("Line %s: IMEI 2 (%s) does not match product/variant '%s'. It belongs to: %s.")
+                        % (line_num, imei2, product.display_name, c2[0].product_id.display_name)
+                    )
+                # Prefer exact (imei=imei1, imei2=imei2) match, else shared quant
+                exact_both = (p1 & p2).filtered(lambda q: q.imei == imei1 and q.imei2 == imei2)
+                prod_quants = exact_both or (p1 & p2)
+                if not prod_quants:
+                    raise ValidationError(
+                        _("Line %s: IMEI 1 (%s) and IMEI 2 (%s) do not belong to the same stock item.")
+                        % (line_num, imei1, imei2)
+                    )
+                label_imei = imei1
+            elif match_imei1:
+                candidates = by_imei1.get(imei1) or by_imei2.get(imei1)
+                if not candidates:
+                    raise ValidationError(
+                        _("Line %s: IMEI 1 (%s) does not exist in available stock.") % (line_num, imei1)
+                    )
+                prod_quants = candidates.filtered(lambda q: q.product_id.id == product.id)
+                if not prod_quants:
+                    raise ValidationError(
+                        _("Line %s: IMEI 1 (%s) does not match product/variant '%s'. It belongs to: %s.")
+                        % (line_num, imei1, product.display_name, candidates[0].product_id.display_name)
+                    )
+                label_imei = imei1
+            else:
+                # match_imei2 only
+                candidates = by_imei2.get(imei2) or by_imei1.get(imei2)
+                if not candidates:
+                    raise ValidationError(
+                        _("Line %s: IMEI 2 (%s) does not exist in available stock.") % (line_num, imei2)
+                    )
+                prod_quants = candidates.filtered(lambda q: q.product_id.id == product.id)
+                if not prod_quants:
+                    raise ValidationError(
+                        _("Line %s: IMEI 2 (%s) does not match product/variant '%s'. It belongs to: %s.")
+                        % (line_num, imei2, product.display_name, candidates[0].product_id.display_name)
+                    )
+                label_imei = imei2
 
             loc_quants = (
                 prod_quants.filtered(lambda q: q.location_id.id in valid_loc_ids)
@@ -824,15 +935,15 @@ class StockMove(models.Model):
             )
             if not loc_quants:
                 raise ValidationError(
-                    _("Line %s: IMEI 1 (%s) is in location '%s', not in source location '%s'.")
-                    % (line_num, imei1, prod_quants[0].location_id.complete_name, location.complete_name)
+                    _("Line %s: IMEI (%s) is in location '%s', not in source location '%s'.")
+                    % (line_num, label_imei, prod_quants[0].location_id.complete_name, location.complete_name)
                 )
 
             if product.tracking != 'none':
                 lot_quants = loc_quants.filtered(lambda q: q.lot_id)
                 if not lot_quants:
                     raise ValidationError(
-                        _("Line %s: No Serial/Lot Number found in stock for IMEI 1 (%s).") % (line_num, imei1)
+                        _("Line %s: No Serial/Lot Number found in stock for IMEI (%s).") % (line_num, label_imei)
                     )
                 target_quants = lot_quants
             else:
@@ -849,18 +960,18 @@ class StockMove(models.Model):
 
             if not chosen_quant:
                 raise ValidationError(
-                    _("Line %s: IMEI 1 (%s) corresponds to Serial Number '%s', which is already matched on another line.")
-                    % (line_num, imei1, target_quants[0].lot_id.display_name or imei1)
+                    _("Line %s: IMEI (%s) corresponds to Serial Number '%s', which is already matched on another line.")
+                    % (line_num, label_imei, target_quants[0].lot_id.display_name or label_imei)
                 )
 
             used_quant_ids.add(chosen_quant.id)
             if chosen_quant.lot_id:
                 used_lot_ids.add(chosen_quant.lot_id.id)
-            matched_pairs.append((e, chosen_quant))
+            matched_pairs.append((e, chosen_quant, label_imei))
 
         # Verify matched quants are not already reserved on another active move
         matched_lot_ids = list(used_lot_ids)
-        matched_loc_ids = list({q.location_id.id for _e, q in matched_pairs})
+        matched_loc_ids = list({q.location_id.id for _e, q, _lbl in matched_pairs})
         other_reserved_by_key = defaultdict(float)
         other_ref_by_key = {}
         if matched_lot_ids and matched_loc_ids:
@@ -882,20 +993,31 @@ class StockMove(models.Model):
                         oml.picking_id.name if oml.picking_id else (oml.move_id.reference or _('another transfer'))
                     )
 
-        for e, quant in matched_pairs:
+        for e, quant, label_imei in matched_pairs:
             needed_qty = e['quantity'] if e['quantity'] > 0 else 1.0
             key = (quant.lot_id.id if quant.lot_id else False, quant.location_id.id)
             other_reserved = other_reserved_by_key.get(key, 0.0)
             if float_compare(quant.quantity - other_reserved, needed_qty, precision_rounding=precision) < 0:
                 other_ref = other_ref_by_key.get(key, _('another transfer'))
                 raise ValidationError(
-                    _("Line %s: IMEI 1 (%s) / Serial '%s' is already reserved on %s.")
-                    % (e['line_num'], e['imei1'], quant.lot_id.display_name, other_ref)
+                    _("Line %s: IMEI (%s) / Serial '%s' is already reserved on %s.")
+                    % (e['line_num'], label_imei, quant.lot_id.display_name, other_ref)
                 )
 
+        # Prefetch user-entered Made In countries if needed as fallback
+        fallback_country_ids = list({
+            e['made_in_country_id'] for e, q, _lbl in matched_pairs
+            if not q.made_country and e['made_in_country_id']
+        })
+        fallback_countries = (
+            {c.id: c for c in self.env['res.country'].browse(fallback_country_ids)}
+            if fallback_country_ids
+            else {}
+        )
+
         matched_lines = []
-        for e, quant in matched_pairs:
-            country = quant.made_country
+        for e, quant, _lbl in matched_pairs:
+            country = quant.made_country or fallback_countries.get(e['made_in_country_id'])
             specs = quant.specs_made
             qty = e['quantity'] if e['quantity'] > 0 else 1.0
             vals = {
@@ -904,8 +1026,8 @@ class StockMove(models.Model):
                 'location_id': {'id': quant.location_id.id, 'display_name': quant.location_id.display_name},
                 'package_id': {'id': quant.package_id.id, 'display_name': quant.package_id.display_name} if quant.package_id else False,
                 'owner_id': {'id': quant.owner_id.id, 'display_name': quant.owner_id.display_name} if quant.owner_id else False,
-                'imei': quant.imei or e['imei1'],
-                'imei2': quant.imei2 or False,
+                'imei': quant.imei or e['imei1'] or False,
+                'imei2': quant.imei2 or e['imei2'] or False,
                 'made_in_country_id': {'id': country.id, 'display_name': country.display_name} if country else False,
                 'made_country': {'id': country.id, 'display_name': country.display_name} if country else False,
                 'specs_made': {'id': specs.id, 'display_name': specs.display_name} if specs else False,
