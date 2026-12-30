@@ -8,27 +8,98 @@
     </t>
 
     <t t-name="ks_product_master.MatchImeiDialog">
-        <Dialog title="title" size="'sm'">
+        <Dialog title="title" size="'lg'">
             <div class="p-3">
-                <div class="fw-semibold mb-2">Match For</div>
-                <div class="form-check mb-2">
-                    <input class="form-check-input"
-                           type="checkbox"
-                           id="ks_match_imei1_chk"
-                           t-model="state.matchImei1"/>
-                    <label class="form-check-label" for="ks_match_imei1_chk">IMEI 1</label>
+                <div class="d-flex flex-wrap align-items-center gap-4 mb-3 pb-2 border-bottom">
+                    <span class="fw-semibold">Match Options:</span>
+                    <div class="form-check mb-0">
+                        <input class="form-check-input"
+                               type="checkbox"
+                               id="ks_match_imei1_chk"
+                               t-model="state.matchImei1"/>
+                        <label class="form-check-label" for="ks_match_imei1_chk">IMEI 1</label>
+                    </div>
+                    <div class="form-check mb-0">
+                        <input class="form-check-input"
+                               type="checkbox"
+                               id="ks_match_imei2_chk"
+                               t-model="state.matchImei2"/>
+                        <label class="form-check-label" for="ks_match_imei2_chk">IMEI 2</label>
+                    </div>
+                    <div class="form-check mb-0">
+                        <input class="form-check-input"
+                               type="checkbox"
+                               id="ks_match_made_in_chk"
+                               t-model="state.matchMadeIn"/>
+                        <label class="form-check-label" for="ks_match_made_in_chk">Made In</label>
+                    </div>
                 </div>
-                <div class="form-check" t-if="props.isDualSim">
-                    <input class="form-check-input"
-                           type="checkbox"
-                           id="ks_match_imei2_chk"
-                           t-model="state.matchImei2"/>
-                    <label class="form-check-label" for="ks_match_imei2_chk">IMEI 2</label>
+
+                <div class="table-responsive" style="max-height: 55vh; overflow-y: auto;" t-ref="tableContainer">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead class="table-light sticky-top">
+                            <tr>
+                                <th style="width: 50px;">#</th>
+                                <th t-if="state.matchImei1">IMEI 1</th>
+                                <th t-if="state.matchImei2">IMEI 2</th>
+                                <th t-if="state.matchMadeIn">Made In</th>
+                                <th class="text-end" style="width: 80px;">Qty</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <t t-foreach="state.rows" t-as="row" t-key="row.cacheKey">
+                                <tr>
+                                    <td class="text-muted" t-esc="row_index + 1"/>
+                                    <td t-if="state.matchImei1">
+                                        <input type="text"
+                                               class="o_input form-control form-control-sm"
+                                               placeholder="Scan / Enter IMEI 1"
+                                               t-model="row.imei"
+                                               t-att-data-row-idx="row_index"
+                                               data-col="imei1"
+                                               t-on-keydown="onCellKeydown"/>
+                                    </td>
+                                    <td t-if="state.matchImei2">
+                                        <input type="text"
+                                               class="o_input form-control form-control-sm"
+                                               placeholder="Scan / Enter IMEI 2"
+                                               t-model="row.imei2"
+                                               t-att-data-row-idx="row_index"
+                                               data-col="imei2"
+                                               t-on-keydown="onCellKeydown"/>
+                                    </td>
+                                    <td t-if="state.matchMadeIn">
+                                        <input type="text"
+                                               class="o_input form-control form-control-sm"
+                                               list="ks_match_imei_countries"
+                                               placeholder="e.g. India"
+                                               t-model="row.madeIn"
+                                               t-att-data-row-idx="row_index"
+                                               data-col="made_in"
+                                               t-on-keydown="onCellKeydown"/>
+                                    </td>
+                                    <td class="text-end" t-esc="(row.quantity || 1).toFixed(2)"/>
+                                </tr>
+                            </t>
+                        </tbody>
+                    </table>
+                    <datalist id="ks_match_imei_countries">
+                        <t t-foreach="props.countries" t-as="country" t-key="country.id">
+                            <option t-att-value="country.name"/>
+                        </t>
+                    </datalist>
                 </div>
             </div>
             <t t-set-slot="footer">
-                <button type="button" class="btn btn-primary" t-on-click="onConfirm">Match</button>
-                <button type="button" class="btn btn-secondary" t-on-click="props.close">Cancel</button>
+                <button type="button"
+                        class="btn btn-primary"
+                        t-ref="matchBtn"
+                        t-att-disabled="state.matching"
+                        t-on-click="onConfirm">Match</button>
+                <button type="button"
+                        class="btn btn-secondary"
+                        t-att-disabled="state.matching"
+                        t-on-click="props.close">Cancel</button>
             </t>
         </Dialog>
     </t>

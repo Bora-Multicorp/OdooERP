@@ -672,6 +672,7 @@ class StockMove(models.Model):
         options = options or {}
         match_imei1 = bool(options.get('match_imei1', True))
         match_imei2 = bool(options.get('match_imei2', False))
+        match_made_in = bool(options.get('match_made_in', False))
         if not match_imei1 and not match_imei2:
             raise ValidationError(_("Please select at least one option: IMEI 1 or IMEI 2."))
 
@@ -713,7 +714,17 @@ class StockMove(models.Model):
             else:
                 imei1 = (item.get('imei') or '').strip()
                 imei2 = (item.get('imei2') or '').strip()
+                made_in_str = (item.get('made_in') or '').strip()
                 made_in_id = item.get('made_in_country_id') or False
+                if match_made_in and made_in_str:
+                    found_country = self._find_country(made_in_str)
+                    if not found_country:
+                        raise ValidationError(
+                            _("Line %s: Country '%s' in 'Made In' not found.") % (idx, made_in_str)
+                        )
+                    made_in_id = found_country.id
+                elif match_made_in and not made_in_str:
+                    made_in_id = False
                 qty = float(item.get('quantity') or 0.0)
             entries.append({
                 'line_num': idx,
@@ -1004,20 +1015,24 @@ class StockMove(models.Model):
                     % (e['line_num'], label_imei, quant.lot_id.display_name, other_ref)
                 )
 
-        # Prefetch user-entered Made In countries if needed as fallback
-        fallback_country_ids = list({
-            e['made_in_country_id'] for e, q, _lbl in matched_pairs
-            if not q.made_country and e['made_in_country_id']
+        # Prefetch user-entered Made In countries when entered or needed as fallback
+        entered_country_ids = list({
+            e['made_in_country_id'] for e, _q, _lbl in matched_pairs
+            if e['made_in_country_id']
         })
-        fallback_countries = (
-            {c.id: c for c in self.env['res.country'].browse(fallback_country_ids)}
-            if fallback_country_ids
+        entered_countries = (
+            {c.id: c for c in self.env['res.country'].browse(entered_country_ids)}
+            if entered_country_ids
             else {}
         )
 
         matched_lines = []
         for e, quant, _lbl in matched_pairs:
-            country = quant.made_country or fallback_countries.get(e['made_in_country_id'])
+            entered_country = entered_countries.get(e['made_in_country_id'])
+            if match_made_in and entered_country:
+                country = entered_country
+            else:
+                country = quant.made_country or entered_country
             specs = quant.specs_made
             qty = e['quantity'] if e['quantity'] > 0 else 1.0
             vals = {
