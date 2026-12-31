@@ -566,6 +566,24 @@ class PurchaseOrder(models.Model):
 
     # ===== Action Methods =====
     
+    def _ks_confirm_by_pm(self, all_approvers):
+        """Confirm a PO directly as a PM/approver and record fallback approver if needed."""
+        self.ensure_one()
+        if self._approval_allowed():
+            self._ks_update_products_latest_purchase_price()
+            self.button_approve()
+            if (
+                not self.ks_approver_1_id
+                and not self.ks_approver_2_id
+                and self.create_uid not in all_approvers
+                and self.user_id not in all_approvers
+            ):
+                self.ks_approver_1_id = self.env.user.id
+        else:
+            self.write({'state': 'to approve'})
+        if self.partner_id not in self.message_partner_ids:
+            self.message_subscribe([self.partner_id.id])
+
     def button_confirm(self):
         """
         Override: 
@@ -598,13 +616,7 @@ class PurchaseOrder(models.Model):
 
             if is_pm:
                 # PM users can directly confirm - call original method
-                if order._approval_allowed():
-                    order._ks_update_products_latest_purchase_price()
-                    order.button_approve()
-                else:
-                    order.write({'state': 'to approve'})
-                if order.partner_id not in order.message_partner_ids:
-                    order.message_subscribe([order.partner_id.id])
+                order._ks_confirm_by_pm(all_approvers)
                 return True
             else:
                 # Normal user - show popup before sending to Pending Approval
@@ -631,13 +643,7 @@ class PurchaseOrder(models.Model):
 
             if is_pm:
                 # PM users can directly confirm
-                if order._approval_allowed():
-                    order._ks_update_products_latest_purchase_price()
-                    order.button_approve()
-                else:
-                    order.write({'state': 'to approve'})
-                if order.partner_id not in order.message_partner_ids:
-                    order.message_subscribe([order.partner_id.id])
+                order._ks_confirm_by_pm(all_approvers)
             else:
                 # For multiple records, normal users need to process one at a time
                 # This is a limitation - popup only works for single record
