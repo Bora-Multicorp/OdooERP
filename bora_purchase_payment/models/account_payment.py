@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 
 import logging
+from datetime import timedelta
+
+from markupsafe import Markup, escape
 
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError, ValidationError
@@ -99,6 +102,15 @@ class AccountPayment(models.Model):
         string='Memo Updated Datetime',
         copy=False,
         help='Technical field recording when memo was updated while state is in_process.',
+    )
+    ks_cust_notified_invoice_ids = fields.Many2many(
+        comodel_name='account.move',
+        relation='bora_payment_cust_notified_invoice_rel',
+        column1='payment_id',
+        column2='move_id',
+        string='Customer Payment Notified Invoices',
+        copy=False,
+        help='Technical field tracking customer invoices for which Processed notifications have already been sent.',
     )
 
     # ── Banking Approval Lifecycle Fields (Confirm / Edit / Cancel) ───────────
@@ -358,19 +370,60 @@ class AccountPayment(models.Model):
                         'Please request Edit Approval first.'
                     ))
 
-        if 'memo' in vals:
+        check_memo = 'memo' in vals
+        check_state = vals.get('state') in ('in_process', 'paid')
+        check_invoices = 'invoice_ids' in vals
+        pre_info = {}
+        if check_memo or check_state:
             for payment in self:
-                target_state = vals.get('state', payment.state)
-                if target_state in ('in_process', 'paid') and not payment.ks_payment_done_notified:
-                    vals['ks_memo_updated'] = True
-                    vals['ks_memo_updated_datetime'] = fields.Datetime.now()
-        if vals.get('state') in ('in_process', 'paid'):
+                pre_info[payment.id] = {
+                    'state': payment.state,
+                    'memo': (payment.memo or '').strip(),
+                    'ks_memo_updated': payment.ks_memo_updated,
+                    'ks_in_process_datetime': payment.ks_in_process_datetime,
+                    'ks_payment_done_notified': payment.ks_payment_done_notified,
+                }
+
+        res = super().write(vals)
+
+        if check_memo or check_state or check_invoices:
+            now = fields.Datetime.now()
+            new_memo_val = (vals.get('memo') or '').strip() if check_memo else None
             for payment in self:
-                if not payment.ks_in_process_datetime:
-                    vals['ks_in_process_datetime'] = fields.Datetime.now()
-                if (payment.ks_memo_updated or 'memo' in vals) and not payment.ks_payment_done_notified:
-                    vals['ks_memo_updated_datetime'] = fields.Datetime.now()
-        return super().write(vals)
+                post_vals = {}
+                if check_invoices and payment.payment_type == 'inbound' and payment.ks_payment_done_notified:
+                    post_vals['ks_payment_done_notified'] = False
+
+                if payment.id in pre_info:
+                    info = pre_info[payment.id]
+                    target_state = payment.state
+                    is_inbound = payment.payment_type == 'inbound'
+
+                    if check_memo:
+                        if is_inbound:
+                            if new_memo_val and new_memo_val != info['memo']:
+                                post_vals['ks_memo_updated'] = True
+                                if target_state in ('in_process', 'paid'):
+                                    post_vals['ks_memo_updated_datetime'] = now
+                        elif target_state in ('in_process', 'paid') and not info['ks_payment_done_notified']:
+                            post_vals['ks_memo_updated'] = True
+                            post_vals['ks_memo_updated_datetime'] = now
+
+                    if target_state in ('in_process', 'paid'):
+                        if not info['ks_in_process_datetime'] and not payment.ks_in_process_datetime:
+                            post_vals['ks_in_process_datetime'] = now
+                        memo_was_updated = post_vals.get('ks_memo_updated') or info['ks_memo_updated']
+                        if is_inbound:
+                            if memo_was_updated and not post_vals.get('ks_memo_updated_datetime') and (
+                                info['state'] not in ('in_process', 'paid') or not payment.ks_memo_updated_datetime
+                            ):
+                                post_vals['ks_memo_updated_datetime'] = now
+                        elif (info['ks_memo_updated'] or check_memo) and not info['ks_payment_done_notified']:
+                            post_vals['ks_memo_updated_datetime'] = now
+
+                if post_vals:
+                    super(AccountPayment, payment.sudo().with_context(skip_payment_edit_approval=True)).write(post_vals)
+        return res
 
     # ── Approval Helper Methods ───────────────────────────────────────────────
 
@@ -876,12 +929,16 @@ class AccountPayment(models.Model):
                 ))
 
         res = super(AccountPayment, self.with_context(skip_payment_approval=True)).action_post()
+        now = fields.Datetime.now()
         for payment in self:
             vals_to_write = {}
             if payment.ks_edit_approved:
                 vals_to_write['ks_edit_approved'] = False
-            if payment.state in ('in_process', 'paid') and not payment.ks_in_process_datetime:
-                vals_to_write['ks_in_process_datetime'] = fields.Datetime.now()
+            if payment.state in ('in_process', 'paid'):
+                if not payment.ks_in_process_datetime:
+                    vals_to_write['ks_in_process_datetime'] = now
+                if payment.payment_type == 'inbound' and payment.ks_memo_updated and not payment.ks_memo_updated_datetime:
+                    vals_to_write['ks_memo_updated_datetime'] = now
             if vals_to_write:
                 payment.with_context(skip_payment_edit_approval=True).write(vals_to_write)
         return res
@@ -1200,6 +1257,7 @@ class AccountPayment(models.Model):
             'ks_in_process_datetime': False,
             'ks_memo_updated': False,
             'ks_memo_updated_datetime': False,
+            'ks_cust_notified_invoice_ids': [(5, 0, 0)],
             'ks_payment_approved': False,
             'ks_active_request_type': False,
             'ks_pre_approval_state': False,
@@ -1439,19 +1497,157 @@ class AccountPayment(models.Model):
 
             payment.ks_payment_done_notified = True
 
+    def _notify_followers_payment_processed(self, record, summary, note, payment_name, invoice_name, processed_type):
+        """Schedule a 'Processed' activity and post a chatter notification for all followers of record."""
+        self.ensure_one()
+        target = record.with_company(self.company_id) if self.company_id else record
+        activity_type_id = processed_type.id if processed_type else False
+        act_type_xmlid = 'bora_purchase_payment.mail_activity_data_processed' if processed_type else 'mail.mail_activity_data_todo'
+
+        follower_users = target.message_follower_ids.mapped('partner_id.user_ids').filtered(
+            lambda u: u.active and not u.share
+        )
+        for user in follower_users:
+            existing = target.activity_ids.filtered(
+                lambda a: (
+                    a.user_id == user
+                    and (not activity_type_id or a.activity_type_id.id == activity_type_id)
+                    and payment_name in (a.summary or '')
+                    and invoice_name in (a.summary or '')
+                )
+            )
+            if not existing:
+                try:
+                    target.activity_schedule(
+                        act_type_xmlid=act_type_xmlid,
+                        activity_type_id=activity_type_id,
+                        user_id=user.id,
+                        summary=summary,
+                        note=note,
+                    )
+                except Exception as e:
+                    _logger.warning(
+                        "Failed to schedule processed activity on %s %s for user %s: %s",
+                        target._name, target.id, user.id, e,
+                    )
+
+        partner_ids_to_notify = follower_users.mapped('partner_id').ids
+        try:
+            target.message_post(
+                body=note,
+                subject=summary,
+                partner_ids=partner_ids_to_notify,
+            )
+        except Exception as e:
+            _logger.warning(
+                "Failed to post processed notification on %s %s: %s",
+                target._name, target.id, e,
+            )
+
+    def _create_customer_payment_done_activities(self):
+        """Create 'Processed' activities and chatter notifications for all followers of
+        reconciled customer invoices, linked sales orders, and delivery transfers."""
+        processed_type = self._get_or_create_processed_activity_type()
+
+        for payment in self:
+            if payment.payment_type != 'inbound' or payment.state not in ('in_process', 'paid'):
+                continue
+
+            reconciled_invoices = payment.reconciled_invoice_ids.filtered(
+                lambda m: m.move_type == 'out_invoice' and m.state == 'posted'
+            )
+            pending_invoices = reconciled_invoices - payment.ks_cust_notified_invoice_ids
+            if not pending_invoices:
+                continue
+
+            currency_symbol = payment.currency_id.symbol or payment.currency_id.name or ''
+            formatted_amount = f"{currency_symbol} {payment.amount:,.2f}".strip()
+            payment_name = payment.name or _('Draft Payment')
+            payment_memo = payment.memo or _('N/A')
+            payment_date = str(payment.date or fields.Date.context_today(payment))
+
+            for invoice in pending_invoices:
+                sale_orders = invoice.line_ids.mapped('sale_line_ids.order_id')
+                pickings = self.env['stock.picking']
+                if sale_orders and 'picking_ids' in sale_orders._fields:
+                    pickings |= sale_orders.mapped('picking_ids').filtered(
+                        lambda p: p.picking_type_id.code == 'outgoing' and p.state != 'cancel'
+                    )
+                if 'move_ids' in self.env['sale.order.line']._fields:
+                    pickings |= invoice.line_ids.mapped('sale_line_ids.move_ids.picking_id').filtered(
+                        lambda p: p.picking_type_id.code == 'outgoing' and p.state != 'cancel'
+                    )
+
+                invoice_name = invoice.name or _('N/A')
+                so_names = ', '.join(sale_orders.mapped('name')) if sale_orders else _('N/A')
+                picking_names = ', '.join(pickings.mapped('name')) if pickings else _('N/A')
+                customer_name = invoice.partner_id.display_name or payment.partner_id.display_name or _('N/A')
+
+                summary = _('Customer Payment Processed: %s (%s)') % (invoice_name, payment_name)
+                note = Markup(
+                    "<p><strong>%(title)s</strong></p>"
+                    "<ul>"
+                    "<li><strong>%(lbl_inv)s:</strong> %(inv)s</li>"
+                    "<li><strong>%(lbl_so)s:</strong> %(so)s</li>"
+                    "<li><strong>%(lbl_pick)s:</strong> %(pick)s</li>"
+                    "<li><strong>%(lbl_pay)s:</strong> %(pay)s</li>"
+                    "<li><strong>%(lbl_cust)s:</strong> %(cust)s</li>"
+                    "<li><strong>%(lbl_amt)s:</strong> %(amt)s</li>"
+                    "<li><strong>%(lbl_memo)s:</strong> %(memo)s</li>"
+                    "<li><strong>%(lbl_date)s:</strong> %(date)s</li>"
+                    "</ul>"
+                ) % {
+                    'title': _('Customer Payment has been reconciled and processed.'),
+                    'lbl_inv': _('Customer Invoice'),
+                    'inv': escape(invoice_name),
+                    'lbl_so': _('Sales Order'),
+                    'so': escape(so_names),
+                    'lbl_pick': _('Delivery Transfer'),
+                    'pick': escape(picking_names),
+                    'lbl_pay': _('Payment Reference'),
+                    'pay': escape(payment_name),
+                    'lbl_cust': _('Customer'),
+                    'cust': escape(customer_name),
+                    'lbl_amt': _('Payment Amount'),
+                    'amt': escape(formatted_amount),
+                    'lbl_memo': _('Memo'),
+                    'memo': escape(payment_memo),
+                    'lbl_date': _('Payment Date'),
+                    'date': escape(payment_date),
+                }
+
+                for record in [invoice, *sale_orders, *pickings]:
+                    payment._notify_followers_payment_processed(
+                        record=record,
+                        summary=summary,
+                        note=note,
+                        payment_name=payment_name,
+                        invoice_name=invoice_name,
+                        processed_type=processed_type,
+                    )
+
+                payment.with_context(skip_payment_edit_approval=True).write({
+                    'ks_cust_notified_invoice_ids': [(4, invoice.id)],
+                })
+
+            if not payment.outstanding_account_id or payment.is_reconciled:
+                payment.with_context(skip_payment_edit_approval=True).write({
+                    'ks_payment_done_notified': True,
+                })
+
     @api.model
     def _cron_send_delayed_payment_done_activities(self):
         """Send payment done activities and chatter notifications 1 minute after memo is updated in in_process state."""
-        from datetime import timedelta
         cutoff = fields.Datetime.now() - timedelta(minutes=1)
 
-        unmarked = self.search([
+        unmarked_outbound = self.search([
+            ('payment_type', '=', 'outbound'),
             ('state', 'in', ('in_process', 'paid')),
             ('ks_payment_done_notified', '=', False),
             ('ks_memo_updated_datetime', '=', False),
             ('memo', '!=', False),
         ])
-        for p in unmarked:
+        for p in unmarked_outbound:
             default_memo = ''
             po = p.ks_purchase_order_id or (p.payment_approval_request_id and p.payment_approval_request_id.purchase_order_id)
             if po:
@@ -1463,17 +1659,32 @@ class AccountPayment(models.Model):
                     'ks_memo_updated_datetime': p.write_date or fields.Datetime.now(),
                 })
 
-        payments = self.search([
+        outbound_payments = self.search([
+            ('payment_type', '=', 'outbound'),
             ('state', 'in', ('in_process', 'paid')),
             ('ks_payment_done_notified', '=', False),
             ('ks_memo_updated_datetime', '!=', False),
             ('ks_memo_updated_datetime', '<=', cutoff),
         ])
-        for payment in payments:
+        for payment in outbound_payments:
             try:
                 payment._create_payment_done_activities()
             except Exception as e:
                 _logger.warning("Error running delayed payment done activities for payment %s: %s", payment.id, e)
+
+        inbound_payments = self.search([
+            ('payment_type', '=', 'inbound'),
+            ('state', 'in', ('in_process', 'paid')),
+            ('ks_payment_done_notified', '=', False),
+            ('ks_memo_updated', '=', True),
+            ('ks_memo_updated_datetime', '!=', False),
+            ('ks_memo_updated_datetime', '<=', cutoff),
+        ])
+        for payment in inbound_payments:
+            try:
+                payment._create_customer_payment_done_activities()
+            except Exception as e:
+                _logger.warning("Error running delayed customer payment done activities for payment %s: %s", payment.id, e)
 
 
 class AccountMove(models.Model):
@@ -1482,6 +1693,16 @@ class AccountMove(models.Model):
     partner_bank_id = fields.Many2one(
         check_company=False,
     )
+
+    def write(self, vals):
+        res = super().write(vals)
+        if 'matched_payment_ids' in vals:
+            payments = self.sudo().mapped('matched_payment_ids').filtered(
+                lambda p: p.payment_type == 'inbound' and p.ks_payment_done_notified
+            )
+            if payments:
+                payments.sudo().with_context(skip_payment_edit_approval=True).write({'ks_payment_done_notified': False})
+        return res
 
     @api.depends('bank_partner_id')
     def _compute_partner_bank_id(self):
@@ -1541,3 +1762,18 @@ class AccountPaymentRegister(models.TransientModel):
         return partner.bank_ids.sudo().filtered(
             lambda x: x.allow_out_payment and x.company_id.id in allowed
         )._origin
+
+
+class AccountPartialReconcile(models.Model):
+    _inherit = 'account.partial.reconcile'
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        partials = super().create(vals_list)
+        payments = (
+            partials.debit_move_id.move_id.origin_payment_id
+            | partials.credit_move_id.move_id.origin_payment_id
+        ).sudo().filtered(lambda p: p.payment_type == 'inbound' and p.ks_payment_done_notified)
+        if payments:
+            payments.sudo().with_context(skip_payment_edit_approval=True).write({'ks_payment_done_notified': False})
+        return partials
