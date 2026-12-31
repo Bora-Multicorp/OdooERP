@@ -9,6 +9,7 @@
         'purchase',
         'account',
         'ks_purchase_advance_payment',
+        'sale_stock',
     ],
     'data': [
         'security/ir.model.access.csv',
