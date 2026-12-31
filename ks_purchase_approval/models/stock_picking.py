@@ -37,19 +37,28 @@ class StockPicking(models.Model):
         compute='_compute_ks_grn_approve_reject_buttons',
     )
 
-    @api.depends('ks_grn_approval_state', 'purchase_id', 'purchase_id.ks_approver_1_id', 'purchase_id.ks_approver_2_id', 'ks_grn_pm1_approved')
+    @api.depends(
+        'ks_grn_approval_state',
+        'purchase_id',
+        'purchase_id.ks_approver_1_id',
+        'purchase_id.ks_approver_2_id',
+        'purchase_id.create_uid',
+        'purchase_id.user_id',
+        'ks_grn_pm1_approved',
+    )
+    @api.depends_context('uid')
     def _compute_ks_grn_approve_reject_buttons(self):
         for p in self:
             p.ks_grn_show_approve_button = False
             p.ks_grn_show_reject_button = False
             if p.ks_grn_approval_state != 'pending_approval' or not p.purchase_id:
                 continue
-            po = p.purchase_id
+            approver_1, approver_2 = p._ks_grn_get_approver_pair()
             cur = self.env.user
-            if cur == po.ks_approver_1_id and not p.ks_grn_pm1_approved:
+            if approver_1 and cur == approver_1 and not p.ks_grn_pm1_approved:
                 p.ks_grn_show_approve_button = True
                 p.ks_grn_show_reject_button = True
-            elif po.ks_approver_2_id and cur == po.ks_approver_2_id and p.ks_grn_pm1_approved:
+            elif approver_2 and cur == approver_2 and p.ks_grn_pm1_approved:
                 p.ks_grn_show_approve_button = True
                 p.ks_grn_show_reject_button = True
 
@@ -58,7 +67,7 @@ class StockPicking(models.Model):
         self.ensure_one()
         if not self.purchase_id or self.picking_type_id.code != 'incoming':
             return False
-        po_product_ids = self.purchase_id.order_line.mapped('product_id').ids
+        po_product_ids = self.purchase_id.sudo().order_line.mapped('product_id').ids
         for move in self.move_ids:
             if not move.purchase_line_id:
                 # New product (not on PO)
@@ -90,18 +99,43 @@ class StockPicking(models.Model):
             return False
         return self._ks_grn_has_over_receipt_or_new_product()
 
-    def _ks_grn_get_po_approvers(self):
-        """Return PO's approvers (Approver 1 and Approver 2) for this receipt."""
+    def _ks_grn_get_approver_pair(self):
+        """Return (approver_1, approver_2) for GRN approval on this receipt.
+
+        Uses the PO's recorded Approver 1 / Approver 2 when present.
+        When a PO was directly confirmed without going through the PO approval
+        request flow (no PO approvers set), falls back to the PO creator
+        (or buyer) if they are configured as an approver.
+        """
         self.ensure_one()
+        users_env = self.env['res.users']
         if not self.purchase_id:
-            return self.env['res.users']
-        po = self.purchase_id
-        approvers = self.env['res.users']
-        if getattr(po, 'ks_approver_1_id', None):
-            approvers |= po.ks_approver_1_id
-        if getattr(po, 'ks_approver_2_id', None):
-            approvers |= po.ks_approver_2_id
-        return approvers
+            return users_env, users_env
+        po = self.purchase_id.sudo()
+        approver_1 = users_env.browse(po.ks_approver_1_id.id) if getattr(po, 'ks_approver_1_id', False) else users_env
+        approver_2 = users_env.browse(po.ks_approver_2_id.id) if getattr(po, 'ks_approver_2_id', False) else users_env
+        if approver_1 or approver_2:
+            if not approver_1 and approver_2:
+                return approver_2, users_env
+            return approver_1, approver_2
+
+        config = self.env['ks.purchase.approval.config'].get_config()
+        all_approvers = config.get_all_approvers() if config else users_env
+        if not all_approvers:
+            return users_env, users_env
+
+        all_approver_ids = set(all_approvers.ids)
+        if po.create_uid and po.create_uid.id in all_approver_ids:
+            return users_env.browse(po.create_uid.id), users_env
+        if po.user_id and po.user_id.id in all_approver_ids:
+            return users_env.browse(po.user_id.id), users_env
+        return users_env, users_env
+
+    def _ks_grn_get_po_approvers(self):
+        """Return PO's approvers (Approver 1 / Approver 2, or PO creator if approver) for this receipt."""
+        self.ensure_one()
+        approver_1, approver_2 = self._ks_grn_get_approver_pair()
+        return approver_1 | approver_2
 
     def button_validate(self):
         """Block validate when over-receipt or new product and GRN approval not yet approved."""
@@ -129,16 +163,17 @@ class StockPicking(models.Model):
         return super().button_validate()
 
     def _ks_grn_request_approval(self):
-        """Set GRN to pending and notify PO's approvers (not the buyer)."""
+        """Set GRN to pending and notify PO's approvers (or PO creator if self-approved)."""
         self.ensure_one()
         if not self.purchase_id or self.picking_type_id.code != 'incoming':
             return
-        approvers = self._ks_grn_get_po_approvers()
+        approver_1, approver_2 = self._ks_grn_get_approver_pair()
+        approvers = approver_1 | approver_2
         if not approvers:
             raise UserError(_(
                 'No approvers are set on the Purchase Order %s. '
                 'The PO must have been approved (Approver 1 / Approver 2) before a GRN approval can be requested.'
-            ) % self.purchase_id.name)
+            ) % self.purchase_id.sudo().name)
         self.write({
             'ks_grn_approval_state': 'pending_approval',
             'ks_grn_request_date': fields.Datetime.now(),
@@ -150,12 +185,14 @@ class StockPicking(models.Model):
             'ks_grn_reject_reason': False,
             'ks_grn_reject_user_id': False,
         })
+        partner_ids = approvers.mapped('partner_id').ids
+        if partner_ids:
+            self.message_subscribe(partner_ids=partner_ids)
         # Notify first approver (same as PO flow)
-        first_approver = self.purchase_id.ks_approver_1_id
-        if first_approver:
+        if approver_1:
             self.activity_schedule(
                 'mail.mail_activity_data_todo',
-                user_id=first_approver.id,
+                user_id=approver_1.id,
                 note=_(
                     'GRN %s has over-received quantities or products not on the Purchase Order. '
                     'Please approve or reject this receipt.'
@@ -177,13 +214,16 @@ class StockPicking(models.Model):
         po = self.purchase_id
         if not po:
             raise UserError(_('This picking is not linked to a Purchase Order.'))
+        approver_1, approver_2 = self._ks_grn_get_approver_pair()
+        if not (approver_1 or approver_2):
+            raise UserError(_('No approvers are configured for this GRN.'))
         current_user = self.env.user
-        is_two_way = getattr(po, 'ks_pm2_approved', None) is not None
+        is_two_way = getattr(po.sudo(), 'ks_pm2_approved', None) is not None
         config = self.env['ks.purchase.approval.config'].get_config()
         if config:
             is_two_way = config.ks_approval_mode == 'two_way'
 
-        if current_user == po.ks_approver_1_id:
+        if approver_1 and current_user == approver_1:
             if self.ks_grn_pm1_approved:
                 raise UserError(_('You have already approved this GRN.'))
             self.write({
@@ -191,7 +231,7 @@ class StockPicking(models.Model):
                 'ks_grn_pm1_reason': reason or '',
             })
             self.message_post(body=_('%s approved (Approver 1). Reason: %s') % (current_user.name, reason or '-'))
-            if not is_two_way or not po.ks_approver_2_id:
+            if not is_two_way or not approver_2:
                 self.write({'ks_grn_approval_state': 'approved'})
                 self.activity_unlink(['mail.mail_activity_data_todo'])
                 self._ks_grn_notify_warehouse()
@@ -199,11 +239,11 @@ class StockPicking(models.Model):
                 self.activity_unlink(['mail.mail_activity_data_todo'])
                 self.activity_schedule(
                     'mail.mail_activity_data_todo',
-                    user_id=po.ks_approver_2_id.id,
+                    user_id=approver_2.id,
                     note=_('GRN %s has been approved by Approver 1. Please approve or reject.') % self.name,
                     summary=_('GRN Approval: %s') % self.name,
                 )
-        elif current_user == po.ks_approver_2_id:
+        elif approver_2 and current_user == approver_2:
             if not self.ks_grn_pm1_approved:
                 raise UserError(_('Approver 1 must approve before Approver 2 can approve.'))
             if self.ks_grn_pm2_approved:
@@ -225,7 +265,8 @@ class StockPicking(models.Model):
         if self.ks_grn_approval_state != 'pending_approval':
             raise UserError(_('Only receipts in Pending Approval can be rejected.'))
         po = self.purchase_id
-        if not po or self.env.user not in (po.ks_approver_1_id | po.ks_approver_2_id):
+        approvers = self._ks_grn_get_po_approvers()
+        if not po or self.env.user not in approvers:
             raise UserError(_('Only the PO approvers can reject this GRN.'))
         self.write({
             'ks_grn_approval_state': 'rejected',
@@ -238,10 +279,11 @@ class StockPicking(models.Model):
     def _ks_grn_notify_warehouse(self):
         """After GRN approval, notify warehouse responsible person."""
         self.ensure_one()
-        if self.user_id:
+        notify_user = self.user_id or self.ks_grn_request_user_id
+        if notify_user:
             self.activity_schedule(
                 'mail.mail_activity_data_todo',
-                user_id=self.user_id.id,
+                user_id=notify_user.id,
                 note=_(
                     'GRN %s has been approved by the PO approvers. '
                     'You can update the PO if needed and then validate the receipt.'
@@ -249,7 +291,7 @@ class StockPicking(models.Model):
                 summary=_('GRN Approved: %s') % self.name,
             )
             self.message_post(
-                body=_('Warehouse responsible person (%s) has been notified.') % self.user_id.name,
+                body=_('Warehouse responsible person (%s) has been notified.') % notify_user.name,
             )
 
     def action_ks_grn_approve_wizard(self):
