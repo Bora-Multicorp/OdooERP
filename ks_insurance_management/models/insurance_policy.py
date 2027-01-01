@@ -88,7 +88,7 @@ class InsurancePolicy(models.Model):
              'Used for contact and commission tracking.',
     )
     policy_type = fields.Selection([
-        ('individual', 'Individual'), ('floater', 'Floater'),
+        ('individual', 'Individual'), ('floater', 'Floater/Multi-Company'),
     ], string='Policy Type', default='individual', required=True,
         help='Individual: covers a single location/entity.\n'
              'Floater: a single policy that covers multiple warehouse locations '
