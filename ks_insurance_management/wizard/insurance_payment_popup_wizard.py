@@ -65,7 +65,7 @@ class InsurancePaymentPopupWizard(models.TransientModel):
              'A 30-day advance reminder will be sent automatically via the daily scheduled job.',
     )
     policy_type = fields.Selection([
-        ('individual', 'Individual'), ('floater', 'Floater')
+        ('individual', 'Individual'), ('floater', 'Floater/Multi-Company')
     ], string='Policy Type', default='individual', required=True,
         help='Individual: covers a single location/entity.\n'
              'Floater: one policy covering multiple warehouse locations under one sum insured.',
