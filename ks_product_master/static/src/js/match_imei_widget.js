@@ -13,7 +13,7 @@ export class MatchImeiDialog extends Component {
     static components = { Dialog };
     static props = {
         rows: { type: Array },
-        countries: { type: Array },
+        isDualSim: { type: Boolean },
         onConfirm: { type: Function },
         close: { type: Function },
     };
@@ -26,7 +26,6 @@ export class MatchImeiDialog extends Component {
         this.state = useState({
             matchImei1: true,
             matchImei2: false,
-            matchMadeIn: false,
             matching: false,
             rows: this.props.rows.map((r) => ({ ...r })),
         });
@@ -44,10 +43,9 @@ export class MatchImeiDialog extends Component {
         if (ev.key === "Enter" || (ev.key === "Tab" && !ev.shiftKey)) {
             ev.preventDefault();
             ev.stopPropagation();
-            const col = ev.target.dataset.col;
             const idx = Number(ev.target.dataset.rowIdx);
             const nextInput = this.tableRef.el?.querySelector(
-                `input[data-col="${col}"][data-row-idx="${idx + 1}"]`
+                `input[data-col="imei"][data-row-idx="${idx + 1}"]`
             );
             if (nextInput) {
                 nextInput.focus();
@@ -63,8 +61,7 @@ export class MatchImeiDialog extends Component {
             return;
         }
         const matchImei1 = Boolean(this.state.matchImei1);
-        const matchImei2 = Boolean(this.state.matchImei2);
-        const matchMadeIn = Boolean(this.state.matchMadeIn);
+        const matchImei2 = Boolean(this.props.isDualSim && this.state.matchImei2);
 
         if (!matchImei1 && !matchImei2) {
             this.notification.add(
@@ -80,7 +77,6 @@ export class MatchImeiDialog extends Component {
                 rows: this.state.rows,
                 matchImei1,
                 matchImei2,
-                matchMadeIn,
             });
             if (ok) {
                 this.props.close();
@@ -100,19 +96,6 @@ export class MatchImeiNum extends Component {
         this.dialog = useService("dialog");
         this.notification = useService("notification");
         this.state = useState({ matching: false });
-        this._countriesCache = null;
-    }
-
-    async _getCountries() {
-        if (!this._countriesCache) {
-            this._countriesCache = await this.orm.searchRead(
-                "res.country",
-                [],
-                ["id", "name"],
-                { order: "name asc" }
-            );
-        }
-        return this._countriesCache;
     }
 
     async openMatchDialog() {
@@ -145,7 +128,7 @@ export class MatchImeiNum extends Component {
             const dbRows = await this.orm.read(
                 "stock.move.line",
                 offPageIds,
-                ["imei", "imei2", "made_in_country_id", "quantity"]
+                ["imei", "made_in_country_id", "quantity"]
             );
             for (const r of dbRows) {
                 offPageById[r.id] = r;
@@ -160,8 +143,6 @@ export class MatchImeiNum extends Component {
                     id: rec.resId || false,
                     virtualId: rec._virtualId || false,
                     imei: (rec.data.imei || "").trim(),
-                    imei2: (rec.data.imei2 || "").trim(),
-                    madeIn: rec.data.made_in_country_id?.[1] || "",
                     madeInCountryId: rec.data.made_in_country_id?.[0] || false,
                     quantity: rec.data.quantity || 1.0,
                 };
@@ -172,23 +153,23 @@ export class MatchImeiNum extends Component {
                 id,
                 virtualId: false,
                 imei: (dbRow.imei || "").trim(),
-                imei2: (dbRow.imei2 || "").trim(),
-                madeIn: dbRow.made_in_country_id?.[1] || "",
                 madeInCountryId: dbRow.made_in_country_id?.[0] || false,
                 quantity: dbRow.quantity || 1.0,
             };
         });
 
-        const countries = await this._getCountries();
+        const isDualSim = Boolean(
+            moveRecord.data.show_IMEI_field2 || moveRecord.data.is_product_dual_sim
+        );
 
         this.dialog.add(MatchImeiDialog, {
             rows,
-            countries,
+            isDualSim,
             onConfirm: (params) => this._executeMatch(params),
         });
     }
 
-    async _executeMatch({ rows, matchImei1, matchImei2, matchMadeIn }) {
+    async _executeMatch({ rows, matchImei1, matchImei2 }) {
         if (this.state.matching) {
             return false;
         }
@@ -205,8 +186,6 @@ export class MatchImeiNum extends Component {
                 virtual_id: row.virtualId || false,
                 cache_key: row.cacheKey,
                 imei: (row.imei || "").trim(),
-                imei2: (row.imei2 || "").trim(),
-                made_in: (row.madeIn || "").trim(),
                 made_in_country_id: row.madeInCountryId || false,
                 quantity: row.quantity || 0,
             }));
@@ -230,7 +209,6 @@ export class MatchImeiNum extends Component {
                     {
                         match_imei1: matchImei1,
                         match_imei2: matchImei2,
-                        match_made_in: matchMadeIn,
                     },
                 ],
                 { context: moveRecord.context || {} }

@@ -8,7 +8,7 @@
     </t>
 
     <t t-name="ks_product_master.MatchImeiDialog">
-        <Dialog title="title" size="'lg'">
+        <Dialog title="title" size="'md'">
             <div class="p-3">
                 <div class="d-flex flex-wrap align-items-center gap-4 mb-3 pb-2 border-bottom">
                     <span class="fw-semibold">Match Options:</span>
@@ -19,19 +19,12 @@
                                t-model="state.matchImei1"/>
                         <label class="form-check-label" for="ks_match_imei1_chk">IMEI 1</label>
                     </div>
-                    <div class="form-check mb-0">
+                    <div class="form-check mb-0" t-if="props.isDualSim">
                         <input class="form-check-input"
                                type="checkbox"
                                id="ks_match_imei2_chk"
                                t-model="state.matchImei2"/>
                         <label class="form-check-label" for="ks_match_imei2_chk">IMEI 2</label>
-                    </div>
-                    <div class="form-check mb-0">
-                        <input class="form-check-input"
-                               type="checkbox"
-                               id="ks_match_made_in_chk"
-                               t-model="state.matchMadeIn"/>
-                        <label class="form-check-label" for="ks_match_made_in_chk">Made In</label>
                     </div>
                 </div>
 
@@ -40,9 +33,7 @@
                         <thead class="table-light sticky-top">
                             <tr>
                                 <th style="width: 50px;">#</th>
-                                <th t-if="state.matchImei1">IMEI 1</th>
-                                <th t-if="state.matchImei2">IMEI 2</th>
-                                <th t-if="state.matchMadeIn">Made In</th>
+                                <th>IMEI</th>
                                 <th class="text-end" style="width: 80px;">Qty</th>
                             </tr>
                         </thead>
@@ -50,32 +41,13 @@
                             <t t-foreach="state.rows" t-as="row" t-key="row.cacheKey">
                                 <tr>
                                     <td class="text-muted" t-esc="row_index + 1"/>
-                                    <td t-if="state.matchImei1">
+                                    <td>
                                         <input type="text"
                                                class="o_input form-control form-control-sm"
-                                               placeholder="Scan / Enter IMEI 1"
+                                               placeholder="Scan / Enter IMEI"
                                                t-model="row.imei"
                                                t-att-data-row-idx="row_index"
-                                               data-col="imei1"
-                                               t-on-keydown="onCellKeydown"/>
-                                    </td>
-                                    <td t-if="state.matchImei2">
-                                        <input type="text"
-                                               class="o_input form-control form-control-sm"
-                                               placeholder="Scan / Enter IMEI 2"
-                                               t-model="row.imei2"
-                                               t-att-data-row-idx="row_index"
-                                               data-col="imei2"
-                                               t-on-keydown="onCellKeydown"/>
-                                    </td>
-                                    <td t-if="state.matchMadeIn">
-                                        <input type="text"
-                                               class="o_input form-control form-control-sm"
-                                               list="ks_match_imei_countries"
-                                               placeholder="e.g. India"
-                                               t-model="row.madeIn"
-                                               t-att-data-row-idx="row_index"
-                                               data-col="made_in"
+                                               data-col="imei"
                                                t-on-keydown="onCellKeydown"/>
                                     </td>
                                     <td class="text-end" t-esc="(row.quantity || 1).toFixed(2)"/>
@@ -83,11 +55,6 @@
                             </t>
                         </tbody>
                     </table>
-                    <datalist id="ks_match_imei_countries">
-                        <t t-foreach="props.countries" t-as="country" t-key="country.id">
-                            <option t-att-value="country.name"/>
-                        </t>
-                    </datalist>
                 </div>
             </div>
             <t t-set-slot="footer">
