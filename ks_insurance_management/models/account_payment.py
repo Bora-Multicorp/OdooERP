@@ -108,7 +108,7 @@ class AccountPayment(models.Model):
         precompute=True,
     )
     ins_policy_type = fields.Selection(
-        [('individual', 'Individual'), ('floater', 'Floater')],
+        [('individual', 'Individual'), ('floater', 'Floater/Multi-Company')],
         string='Policy Type',
         compute='_compute_ins_fields_from_policy',
         store=True,

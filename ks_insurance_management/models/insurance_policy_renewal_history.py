@@ -42,7 +42,7 @@ class InsurancePolicyRenewalHistory(models.Model):
     ], string='Prior State', help='State of the policy when renewal was initiated.')
     policy_type = fields.Selection([
         ('individual', 'Individual'),
-        ('floater', 'Floater'),
+        ('floater', 'Floater/Multi-Company'),
     ], string='Policy Type')
 
     insurance_type_id = fields.Many2one(
