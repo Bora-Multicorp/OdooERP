@@ -20,6 +20,9 @@
                 <xpath expr="//widget[@name='generate_serials']" position="after">
                     <button name="action_open_generate_imei_wizard" type="object" string="Generate IMEI" class="btn btn-link" invisible="not hide_imei_fields" groups="ks_product_master.group_generate_imei"/>
                 </xpath>
+                <xpath expr="//widget[@name='import_lots']" position="attributes">
+                    <attribute name="invisible">not display_import_lot or picking_code == 'outgoing'</attribute>
+                </xpath>
                 <xpath expr="//widget[@name='import_lots']" position="after">
                     <widget class="btn btn-link btn-group" name="match_imei_num" invisible="not show_match_imei_btn"/>
                     <button name="action_open_upload_csv_wizard" type="object" string="Upload File" class="btn btn-link" invisible="not display_import_lot"/>
